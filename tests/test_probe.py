@@ -89,10 +89,27 @@ def test_nvidia_smi_failure_is_an_error():
         ("OPENAI_API_KEY=abc123 python run.py", "abc123"),
         ("curl -H token ghp_abcdefghijklmnop", "ghp_abcdefghijklmnop"),
         ("tool --password s3cret", "s3cret"),
+        ("python train.py wandb.api_key=abc123secret", "abc123secret"),
+        ("curl -H 'Authorization: Bearer abcdefghijk' x", "abcdefghijk"),
+        ("psql postgres://u:hunter2@h/db", "hunter2"),
+        ("mysql -u root -phunter2 db", "hunter2"),
+        ("HF_TOKEN=abc python x.py", "abc"),
     ],
 )
 def test_redact(cmd, secret):
     assert secret not in redact(cmd)
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "vllm serve Qwen/Qwen3-32B --max-tokens 4096 --tokenizer Qwen/Qwen3-32B",
+        "python train.py --author ben --lr 1e-4 --keep-going",
+        "ray::WorkerDict",
+    ],
+)
+def test_redact_leaves_ordinary_commands_alone(cmd):
+    assert redact(cmd) == cmd
 
 
 def test_redact_truncates():

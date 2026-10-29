@@ -22,10 +22,12 @@ log = logging.getLogger(__name__)
 
 PROBE_SCRIPT = r"""
 export LC_ALL=C
+# timeout: a wedged driver must not leave a stuck nvidia-smi behind on
+# every poll. ssh gives up after 25s but would not kill the remote side.
 echo '@@gpu'
-nvidia-smi --query-gpu=index,uuid,name,memory.total,memory.used,utilization.gpu,temperature.gpu,power.draw --format=csv,noheader,nounits 2>&1
+timeout 10 nvidia-smi --query-gpu=index,uuid,name,memory.total,memory.used,utilization.gpu,temperature.gpu,power.draw --format=csv,noheader,nounits 2>&1
 echo "@@gpu_rc $?"
-apps=$(nvidia-smi --query-compute-apps=gpu_uuid,pid,process_name,used_memory --format=csv,noheader,nounits 2>/dev/null)
+apps=$(timeout 10 nvidia-smi --query-compute-apps=gpu_uuid,pid,process_name,used_memory --format=csv,noheader,nounits 2>/dev/null)
 echo '@@apps'
 printf '%s\n' "$apps"
 echo '@@meminfo'
@@ -222,16 +224,27 @@ def label_for(p: Proc, containers: dict[str, str]) -> str:
     return p.name.rsplit("/", 1)[-1] or f"pid {p.pid}"
 
 
-_SECRET_WORDS = r"(?:key|token(?!s\b|izer)|secret|passw(?:or)?d|credential|auth)"
+_SECRET_WORDS = r"(?:key|token(?!s\b|izer)|secret|passw(?:or)?d|credential|auth(?!or))"
+# --api-key x, --hf-token=x, -password x
 _SECRET_FLAG_RE = re.compile(rf"(--?[\w.-]*{_SECRET_WORDS}[\w.-]*)(=|\s+)(\S+)", re.I)
-_SECRET_ENV_RE = re.compile(rf"\b([A-Z0-9_]*{_SECRET_WORDS.upper()}[A-Z0-9_]*)=(\S+)")
+# OPENAI_API_KEY=x, wandb.api_key=x (Hydra-style overrides)
+_SECRET_ASSIGN_RE = re.compile(rf"(\b[\w.-]*{_SECRET_WORDS}[\w.-]*)=(\S+)", re.I)
+# -H 'Authorization: Bearer x'
+_SECRET_SCHEME_RE = re.compile(r"\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{6,}", re.I)
+# postgres://user:password@host
+_URL_CRED_RE = re.compile(r"(\w://[^/\s:@]+):([^@\s/]+)@")
+# mysql -phunter2
+_MYSQL_PW_RE = re.compile(r"(\bmysql\S*\b.*?\s-p)(\S+)")
 _SECRET_LITERAL_RE = re.compile(r"\b(sk-[A-Za-z0-9_-]{8,}|hf_[A-Za-z0-9]{8,}|gh[pousr]_[A-Za-z0-9]{8,})")
 
 
 def redact(cmd: str, limit: int = 400) -> str:
     """Hide anything in a command line that looks like a credential."""
     cmd = _SECRET_FLAG_RE.sub(lambda m: f"{m.group(1)}{m.group(2)}***", cmd)
-    cmd = _SECRET_ENV_RE.sub(lambda m: f"{m.group(1)}=***", cmd)
+    cmd = _SECRET_ASSIGN_RE.sub(lambda m: f"{m.group(1)}=***", cmd)
+    cmd = _SECRET_SCHEME_RE.sub(lambda m: f"{m.group(1)} ***", cmd)
+    cmd = _URL_CRED_RE.sub(lambda m: f"{m.group(1)}:***@", cmd)
+    cmd = _MYSQL_PW_RE.sub(lambda m: f"{m.group(1)}***", cmd)
     cmd = _SECRET_LITERAL_RE.sub("***", cmd)
     return cmd if len(cmd) <= limit else cmd[: limit - 1] + "…"
 
