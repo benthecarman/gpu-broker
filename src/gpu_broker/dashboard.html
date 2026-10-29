@@ -143,7 +143,7 @@ function deviceCard(d, now) {
   if (d.lease && d.lease.overdue) badges.push(h("span", { class: "badge overdue" }, "⏱ Past ETA"));
   const head = h("div", { class: "row" },
     h("div", {}, h("div", { class: "name" }, d.name), h("div", { class: "meta" },
-      `${d.id} · ${d.host} · ${d.memory_gb} GB` + (d.unified_memory ? " unified" : ""))),
+      (d.id === d.host ? d.id : `${d.id} · ${d.host}`) + ` · ${d.memory_gb} GB` + (d.unified_memory ? " unified" : ""))),
     h("div", {}, badges));
 
   const parts = [head];
@@ -175,6 +175,11 @@ function deviceCard(d, now) {
   if (d.unleased) {
     parts.push(h("div", { class: "warn-line" }, "⚠ Processes are using this GPU without a lease."));
   }
+  const before = d.processes.filter((p) => p.before_lease).length;
+  if (before) {
+    parts.push(h("div", { class: "warn-line" },
+      `⚠ ${before} process${before > 1 ? "es" : ""} started before this lease, so not the holder's.`));
+  }
   if (d.waiting) {
     parts.push(h("div", { class: "meta" }, `${d.waiting} queued request${d.waiting > 1 ? "s" : ""} can use this device`));
   }
@@ -183,7 +188,8 @@ function deviceCard(d, now) {
     parts.push(h("table", { class: "procs" },
       h("thead", {}, h("tr", {}, h("th", {}, "Process"), h("th", {}, "User"), h("th", {}, "Memory"), h("th", {}, "Running"))),
       h("tbody", {}, d.processes.map((p) => h("tr", { title: p.cmd || p.name },
-        h("td", {}, p.label, h("div", { class: "cmd" }, `pid ${p.pid} · ${p.name}` + (p.cwd ? ` · ${p.cwd}` : ""))),
+        h("td", {}, p.label, h("div", { class: "cmd" }, `pid ${p.pid} · ${p.name}` + (p.cwd ? ` · ${p.cwd}` : "") +
+          (p.before_lease ? " · started before the lease" : ""))),
         h("td", {}, p.user || "?"),
         h("td", { class: "num" }, p.mem_mb == null ? "?" : gb(p.mem_mb) + " GB"),
         h("td", { class: "num" }, p.elapsed_s == null ? "?" : dur(p.elapsed_s)))))));

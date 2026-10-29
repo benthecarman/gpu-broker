@@ -65,6 +65,11 @@ class App:
             lease = by_device.get(d["id"])
             d["lease"] = lease
             d["unleased"] = bool(d["processes"]) and lease is None
+            for p in d["processes"]:
+                # Something already running when the lease was granted is
+                # not the holder's, e.g. a vLLM service still holding memory.
+                started = d["last_seen"] - p["elapsed_s"] if d["last_seen"] and p["elapsed_s"] is not None else None
+                p["before_lease"] = bool(lease and started is not None and started < lease["granted_at"] - 30)
             info = infos.get(d["id"])
             d["waiting"] = sum(
                 1 for q in snap["queue"] if info and info.matches(q["device_selector"], q["min_mem_gb"])
@@ -102,17 +107,29 @@ class App:
                 args = {k: body[k] for k in REQUEST_FIELDS if k in body}
                 if "queue" in args:
                     args["queue"] = _bool(args["queue"])
-                return self.store.request(**args)
+                return self._with_processes(self.store.request(**args))
         m = _LEASE_PATH.match(path)
         if m:
             lid, action = m.groups()
             if method == "GET" and action is None:
-                return self.store.get(lid)
+                return self._with_processes(self.store.get(lid))
             if method == "POST" and action == "renew":
-                return self.store.renew(lid, **{k: body[k] for k in RENEW_FIELDS if k in body})
+                return self._with_processes(
+                    self.store.renew(lid, **{k: body[k] for k in RENEW_FIELDS if k in body})
+                )
             if method == "POST" and action == "release":
                 return self.store.release(lid, reason=str(body.get("reason") or "released by holder")[:200])
         raise BrokerError(404, f"no route for {method} {path}")
+
+    def _with_processes(self, lease: dict) -> dict:
+        """Tell an active holder what is already running on their device."""
+        if lease["state"] == "active":
+            dev = next((d for d in self.monitor.devices() if d["id"] == lease["device"]), None)
+            lease["device_processes"] = [
+                {k: p[k] for k in ("pid", "label", "user", "mem_mb", "elapsed_s")}
+                for p in (dev["processes"] if dev else [])
+            ]
+        return lease
 
 
 def _bool(v) -> bool:
@@ -201,6 +218,7 @@ class Handler(BaseHTTPRequestHandler):
 class Server(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = True
+    request_queue_size = 64
 
 
 class Server6(Server):

@@ -97,6 +97,16 @@ def test_state_reports_unleased_usage(server):
     assert devs["small"]["status"] == "free"
 
 
+def test_processes_already_on_a_leased_device_are_reported(server):
+    c = Client(server)
+    lease = c.call("POST", "/api/leases", {"holder": "a", "purpose": "x", "device": "big"})
+    assert [p["label"] for p in lease["device_processes"]] == ["local-model.service"]
+    big = next(d for d in c.call("GET", "/api/state")["devices"] if d["id"] == "big")
+    assert big["status"] == "leased" and big["processes"][0]["before_lease"] is True
+    free = c.call("POST", "/api/leases", {"holder": "b", "purpose": "x", "device": "small"})
+    assert free["device_processes"] == []
+
+
 def test_lease_flow_over_http(server):
     c = Client(server)
     lease = c.call("POST", "/api/leases", {"holder": "a", "purpose": "train", "device": "small", "eta_minutes": 10})

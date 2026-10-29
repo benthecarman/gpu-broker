@@ -125,9 +125,19 @@ def describe_lease(lease: dict) -> str:
             if lease.get("gpu_uuid")
             else ""
         )
+        procs = lease.get("device_processes") or []
+        running = ""
+        if procs:
+            items = ", ".join(
+                f"{p['label']} (pid {p['pid']}"
+                + (f", {p['mem_mb'] / 1024:.1f} GB" if p.get("mem_mb") is not None else "")
+                + ")"
+                for p in procs
+            )
+            running = f" Already running on it: {items}. These may not be yours."
         return (
             f"Lease {lid} is ACTIVE on {lease['device']}{eta}. Renew before "
-            f"{clock_time(lease['expires_at'])} (TTL {lease['ttl_minutes']:g} min).{pin}"
+            f"{clock_time(lease['expires_at'])} (TTL {lease['ttl_minutes']:g} min).{pin}{running}"
         )
     if lease["state"] == "waiting":
         return (
