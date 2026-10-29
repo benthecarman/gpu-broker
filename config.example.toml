@@ -1,0 +1,69 @@
+# gpu-broker configuration. Copy to ~/.config/gpu-broker/config.toml.
+
+[server]
+# "tailscale" binds to every address `tailscale ip` reports (IPv4 and IPv6),
+# and nothing else. Or give an address or a list of addresses.
+bind = "tailscale"
+port = 7878
+# state_dir = "~/.local/state/gpu-broker"
+
+[leases]
+default_ttl_minutes = 30
+max_ttl_minutes = 1440
+
+# [client]
+# url = "http://ben-ai-server:7878"   # what the CLI and `gpu-broker mcp` talk to
+
+# Hosts without `ssh` are probed on this machine. The others are probed with
+# `ssh <ssh> sh -s` running a read-only script (nvidia-smi queries, /proc,
+# docker ps), so key-based SSH must work non-interactively.
+[[hosts]]
+name = "ben-ai-server"
+poll_seconds = 5
+
+[[hosts]]
+name = "spark-alpha"
+ssh = "ben@100.94.117.58"
+poll_seconds = 15
+
+[[hosts]]
+name = "spark-bravo"
+ssh = "ben@100.80.171.117"
+poll_seconds = 15
+
+# Devices are matched by UUID (`nvidia-smi -L`), which, unlike the index,
+# does not change. GPUs found on a host but not listed here still show up,
+# as <host>-gpu<index>. Every device is also tagged with its host name, so
+# `--device spark` or `--device ben-ai-server` picks from a group.
+[[devices]]
+id = "rtx5090"
+name = "RTX 5090"
+host = "ben-ai-server"
+uuid = "GPU-c9619b6c-484a-b172-b6c7-afa7d12273f6"
+memory_gb = 32
+tags = ["local", "x86_64"]
+
+[[devices]]
+id = "rtx5060ti"
+name = "RTX 5060 Ti"
+host = "ben-ai-server"
+uuid = "GPU-0d5ebfb4-861e-f1f8-d6be-1c4804c8ae76"
+memory_gb = 16
+tags = ["local", "x86_64"]
+
+# The GB10 shares 128 GB with the OS; about 120 GB is usable.
+[[devices]]
+id = "spark-alpha"
+name = "DGX Spark (alpha)"
+host = "spark-alpha"
+uuid = "GPU-e167d8a5-fc7b-3083-10a5-07cc8e4cd2a6"
+memory_gb = 120
+tags = ["spark", "aarch64"]
+
+[[devices]]
+id = "spark-bravo"
+name = "DGX Spark (bravo)"
+host = "spark-bravo"
+uuid = "GPU-ac6c2710-68bd-f87b-70e8-023f580ecdf6"
+memory_gb = 120
+tags = ["spark", "aarch64"]

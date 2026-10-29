@@ -1,0 +1,248 @@
+import http.client
+import json
+import os
+import socket
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+import pytest
+
+from gpu_broker.client import Client
+from gpu_broker.config import parse
+from gpu_broker.probe import Monitor
+from gpu_broker.server import App, make_server
+from gpu_broker.store import BrokerError, Store
+
+HOST = socket.gethostname()
+SRC = str(Path(__file__).resolve().parents[1] / "src")
+
+PROBE = """\
+@@gpu
+0, GPU-aaa, NVIDIA GeForce RTX 5090, 32607, 30634, 0, 41, 5.9
+1, GPU-bbb, NVIDIA GeForce RTX 5060 Ti, 16311, 276, 0, 39, 5.5
+@@gpu_rc 0
+@@apps
+GPU-aaa, 226840, VLLM::EngineCore, 30558
+@@meminfo
+MemTotal: 65291408 kB
+MemAvailable: 38823384 kB
+@@ps
+ 226840 root 83050 VLLM::EngineCore
+@@proc
+226840\t0::/system.slice/local-model.service\t
+@@docker
+@@end
+"""
+
+CFG = parse(
+    {
+        "server": {"bind": "127.0.0.1", "port": 0},
+        "hosts": [{"name": HOST}],
+        "devices": [
+            {"id": "big", "host": HOST, "uuid": "GPU-aaa", "memory_gb": 32},
+            {"id": "small", "host": HOST, "uuid": "GPU-bbb", "memory_gb": 16},
+        ],
+    }
+)
+
+
+@pytest.fixture
+def server(tmp_path):
+    store = Store(str(tmp_path / "b.db"), default_ttl_s=600, max_ttl_s=3600)
+    monitor = Monitor(CFG, runner=lambda host: PROBE)
+    monitor.poll(CFG.hosts[0])
+    app = App(CFG, store, monitor)
+    app.sync()
+    srv = make_server(app, "127.0.0.1", 0)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    url = f"http://127.0.0.1:{srv.server_address[1]}"
+    yield url
+    srv.shutdown()
+    srv.server_close()
+
+
+def raw(url, method, path, body=None, headers=None):
+    host = url.removeprefix("http://")
+    conn = http.client.HTTPConnection(host, timeout=10)
+    conn.request(method, path, body=body, headers=headers or {})
+    resp = conn.getresponse()
+    data = resp.read()
+    conn.close()
+    return resp.status, data
+
+
+def cli(url, *args, **kw):
+    env = dict(os.environ, PYTHONPATH=SRC, GPU_BROKER_HOLDER="cli-test")
+    return subprocess.run(
+        [sys.executable, "-m", "gpu_broker", "--url", url, *args],
+        capture_output=True, text=True, env=env, timeout=60, **kw,
+    )
+
+
+def test_dashboard_and_health(server):
+    status, body = raw(server, "GET", "/")
+    assert status == 200 and b"GPU broker" in body
+    status, body = raw(server, "GET", "/healthz")
+    assert json.loads(body) == {"ok": True}
+
+
+def test_state_reports_unleased_usage(server):
+    state = Client(server).call("GET", "/api/state")
+    devs = {d["id"]: d for d in state["devices"]}
+    assert devs["big"]["status"] == "unleased"
+    assert devs["big"]["processes"][0]["label"] == "local-model.service"
+    assert devs["small"]["status"] == "free"
+
+
+def test_lease_flow_over_http(server):
+    c = Client(server)
+    lease = c.call("POST", "/api/leases", {"holder": "a", "purpose": "train", "device": "small", "eta_minutes": 10})
+    assert lease["state"] == "active" and lease["gpu_uuid"] == "GPU-bbb"
+    w = c.call("POST", "/api/leases", {"holder": "b", "purpose": "eval", "device": "small"})
+    assert w["state"] == "waiting"
+    state = c.call("GET", "/api/state")
+    small = next(d for d in state["devices"] if d["id"] == "small")
+    assert small["status"] == "leased" and small["lease"]["holder"] == "a" and small["waiting"] == 1
+    assert c.call("POST", f"/api/leases/{lease['id']}/renew", {"eta_minutes": 5})["state"] == "active"
+    c.call("POST", f"/api/leases/{lease['id']}/release", {})
+    assert c.call("GET", f"/api/leases/{w['id']}")["state"] == "active"
+    with pytest.raises(BrokerError) as e:
+        c.call("POST", "/api/leases", {"holder": "c", "purpose": "x", "device": "small", "queue": False})
+    assert e.value.status == 409
+
+
+def test_errors(server):
+    c = Client(server)
+    with pytest.raises(BrokerError) as e:
+        c.call("GET", "/api/leases/L-deadbeef")
+    assert e.value.status == 404
+    with pytest.raises(BrokerError) as e:
+        c.call("POST", "/api/leases", {"purpose": "x"})
+    assert e.value.status == 400 and "holder" in e.value.message
+    status, _ = raw(server, "POST", "/api/leases", b"{not json", {"Content-Type": "application/json"})
+    assert status == 400
+
+
+def test_cross_origin_and_non_json_posts_are_refused(server):
+    body = json.dumps({"holder": "evil", "purpose": "x"}).encode()
+    status, _ = raw(server, "POST", "/api/leases", body,
+                    {"Content-Type": "application/json", "Origin": "https://evil.example"})
+    assert status == 403
+    status, _ = raw(server, "POST", "/api/leases", body, {"Content-Type": "text/plain"})
+    assert status == 415
+    host = server.removeprefix("http://")
+    status, _ = raw(server, "POST", "/api/leases", body,
+                    {"Content-Type": "application/json", "Origin": f"http://{host}", "Host": host})
+    assert status == 200
+
+
+def mcp_post(url, msg):
+    status, body = raw(url, "POST", "/mcp", json.dumps(msg).encode(),
+                       {"Content-Type": "application/json", "Accept": "application/json, text/event-stream"})
+    return status, (json.loads(body) if body else None)
+
+
+def test_mcp_over_http(server):
+    status, resp = mcp_post(server, {"jsonrpc": "2.0", "id": 1, "method": "initialize",
+                                     "params": {"protocolVersion": "2025-06-18", "capabilities": {},
+                                                "clientInfo": {"name": "t", "version": "0"}}})
+    assert status == 200
+    assert resp["result"]["protocolVersion"] == "2025-06-18"
+    assert resp["result"]["serverInfo"]["name"] == "gpu-broker"
+    status, resp = mcp_post(server, {"jsonrpc": "2.0", "method": "notifications/initialized"})
+    assert status == 202 and resp is None
+    _, resp = mcp_post(server, {"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
+    names = {t["name"] for t in resp["result"]["tools"]}
+    assert names == {"list_gpus", "request_gpu", "renew_gpu_lease", "release_gpu"}
+
+    def tool(i, name, args):
+        _, r = mcp_post(server, {"jsonrpc": "2.0", "id": i, "method": "tools/call",
+                                 "params": {"name": name, "arguments": args}})
+        return r["result"]
+
+    r = tool(3, "request_gpu", {"holder": "mcp-agent", "purpose": "finetune", "device": "small", "eta_minutes": 30})
+    assert not r.get("isError")
+    text = r["content"][0]["text"]
+    assert "ACTIVE on small" in text and "CUDA_VISIBLE_DEVICES=GPU-bbb" in text
+    lid = text.split()[1]
+    r = tool(4, "list_gpus", {})
+    assert "LEASED by mcp-agent" in r["content"][0]["text"]
+    assert "UNLEASED" in r["content"][0]["text"]
+    r = tool(5, "renew_gpu_lease", {"lease_id": lid, "eta_minutes": 5})
+    assert "ACTIVE" in r["content"][0]["text"]
+    r = tool(6, "release_gpu", {"lease_id": lid})
+    assert "RELEASED" in r["content"][0]["text"]
+    r = tool(7, "renew_gpu_lease", {"lease_id": lid})
+    assert r["isError"] and "released" in r["content"][0]["text"]
+    r = tool(8, "request_gpu", {"holder": "x", "purpose": "y", "device": "nope"})
+    assert r["isError"]
+    _, resp = mcp_post(server, {"jsonrpc": "2.0", "id": 9, "method": "bogus"})
+    assert resp["error"]["code"] == -32601
+
+
+def test_mcp_over_stdio(server):
+    msgs = [
+        {"jsonrpc": "2.0", "id": 1, "method": "initialize",
+         "params": {"protocolVersion": "2025-03-26", "capabilities": {}, "clientInfo": {"name": "t", "version": "0"}}},
+        {"jsonrpc": "2.0", "method": "notifications/initialized"},
+        {"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+         "params": {"name": "request_gpu", "arguments": {"holder": "stdio", "purpose": "p", "device": "big"}}},
+    ]
+    proc = cli(server, "mcp", input="".join(json.dumps(m) + "\n" for m in msgs))
+    lines = [json.loads(l) for l in proc.stdout.splitlines()]
+    assert [l["id"] for l in lines] == [1, 2]
+    assert "ACTIVE on big" in lines[1]["result"]["content"][0]["text"]
+
+
+def test_stdio_mcp_reports_unreachable_daemon():
+    msg = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "list_gpus", "arguments": {}}}
+    proc = cli("http://127.0.0.1:9", "mcp", input=json.dumps(msg) + "\n")
+    result = json.loads(proc.stdout)["result"]
+    assert result["isError"] and "cannot reach gpu-broker" in result["content"][0]["text"]
+
+
+def test_cli_request_status_release(server):
+    p = cli(server, "request", "-d", "small", "-p", "cli job", "--eta", "20", "--json")
+    assert p.returncode == 0, p.stderr
+    lease = json.loads(p.stdout)
+    assert lease["holder"] == "cli-test" and lease["state"] == "active"
+    p = cli(server, "status")
+    assert "LEASED by cli-test" in p.stdout
+    p = cli(server, "release", lease["id"])
+    assert "RELEASED" in p.stdout
+    p = cli(server, "renew", lease["id"])
+    assert p.returncode == 2 and "released" in p.stderr
+
+
+def test_cli_run_pins_device_and_releases(server):
+    code = "import os; print('DEV=' + os.environ['CUDA_VISIBLE_DEVICES']); raise SystemExit(7)"
+    p = cli(server, "run", "-d", "small", "-p", "run test", "--", sys.executable, "-c", code)
+    assert p.returncode == 7, p.stderr
+    assert "DEV=GPU-bbb" in p.stdout
+    assert "released" in p.stderr
+    state = Client(server).call("GET", "/api/state")
+    assert next(d for d in state["devices"] if d["id"] == "small")["status"] == "free"
+    assert state["history"][0]["end_reason"] == "command finished"
+
+
+def test_cli_wait_gets_device_when_released(server):
+    c = Client(server)
+    first = c.call("POST", "/api/leases", {"holder": "a", "purpose": "x", "device": "big"})
+    threading.Timer(1.0, lambda: c.call("POST", f"/api/leases/{first['id']}/release", {})).start()
+    start = time.time()
+    p = cli(server, "request", "-d", "big", "-p", "waits", "--wait", "--json")
+    assert p.returncode == 0, p.stderr
+    assert json.loads(p.stdout)["state"] == "active"
+    assert time.time() - start < 30
+
+
+def test_cli_wait_timeout_leaves_queue(server):
+    c = Client(server)
+    c.call("POST", "/api/leases", {"holder": "a", "purpose": "x", "device": "big"})
+    p = cli(server, "request", "-d", "big", "-p", "waits", "--wait", "--timeout", "0.01", "--json")
+    assert p.returncode == 3
+    assert json.loads(p.stdout)["state"] == "cancelled"
+    assert c.call("GET", "/api/state")["queue"] == []

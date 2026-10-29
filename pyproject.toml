@@ -1,0 +1,23 @@
+[project]
+name = "gpu-broker"
+version = "0.1.0"
+description = "Track and lease GPUs across a few machines, with a dashboard and an MCP server"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.scripts]
+gpu-broker = "gpu_broker.cli:main"
+
+[dependency-groups]
+dev = ["pytest>=8"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/gpu_broker"]

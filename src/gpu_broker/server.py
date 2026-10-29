@@ -1,0 +1,269 @@
+"""The daemon: HTTP API, dashboard, and MCP endpoint on the tailnet address."""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import re
+import socket
+import subprocess
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import urlsplit
+
+from .config import Config
+from .mcp import McpHandler
+from .probe import Monitor
+from .store import BrokerError, Store
+
+log = logging.getLogger(__name__)
+
+DASHBOARD = Path(__file__).with_name("dashboard.html")
+MAX_BODY = 64 * 1024
+_LEASE_PATH = re.compile(r"^/api/leases/(L-[0-9a-f]+)(?:/(renew|release))?$")
+REQUEST_FIELDS = ("holder", "purpose", "device", "min_mem_gb", "eta_minutes", "ttl_minutes", "queue")
+RENEW_FIELDS = ("eta_minutes", "ttl_minutes", "purpose")
+
+
+class App:
+    def __init__(self, cfg: Config, store: Store, monitor: Monitor):
+        self.cfg = cfg
+        self.store = store
+        self.monitor = monitor
+        self.mcp = McpHandler(self.call)
+        self._stop = threading.Event()
+
+    def sync(self) -> None:
+        """Give the scheduler fresh device data, then grant/expire."""
+        self.store.set_devices(self.monitor.device_infos())
+        self.store.tick()
+
+    def start_scheduler(self, interval: float = 2.0) -> None:
+        def loop():
+            while not self._stop.is_set():
+                try:
+                    self.sync()
+                except Exception:  # noqa: BLE001 - keep the loop alive
+                    log.exception("scheduler tick failed")
+                self._stop.wait(interval)
+
+        threading.Thread(target=loop, name="scheduler", daemon=True).start()
+
+    def stop(self) -> None:
+        self._stop.set()
+
+    def state(self) -> dict:
+        devices = self.monitor.devices()
+        self.sync()
+        snap = self.store.snapshot()
+        by_device = {l["device"]: l for l in snap["active"]}
+        infos = {d.id: d for d in self.store.devices.values()}
+        for d in devices:
+            lease = by_device.get(d["id"])
+            d["lease"] = lease
+            d["unleased"] = bool(d["processes"]) and lease is None
+            info = infos.get(d["id"])
+            d["waiting"] = sum(
+                1 for q in snap["queue"] if info and info.matches(q["device_selector"], q["min_mem_gb"])
+            )
+            if lease:
+                d["status"] = "leased"
+            elif not d["online"]:
+                d["status"] = "offline"
+            elif d["unleased"]:
+                d["status"] = "unleased"
+            else:
+                d["status"] = "free"
+        return {
+            "now": time.time(),
+            "server": socket.gethostname(),
+            "devices": devices,
+            "queue": snap["queue"],
+            "history": snap["history"],
+        }
+
+    def call(self, method: str, path: str, body: dict | None):
+        """Route one API call. Raises BrokerError for client errors."""
+        body = body or {}
+        if not isinstance(body, dict):
+            raise BrokerError(400, "body must be a JSON object")
+        if method == "GET" and path == "/api/state":
+            return self.state()
+        if method == "GET" and path == "/api/devices":
+            return self.state()["devices"]
+        if path == "/api/leases":
+            if method == "GET":
+                return self.store.snapshot()
+            if method == "POST":
+                self.sync()
+                args = {k: body[k] for k in REQUEST_FIELDS if k in body}
+                if "queue" in args:
+                    args["queue"] = _bool(args["queue"])
+                return self.store.request(**args)
+        m = _LEASE_PATH.match(path)
+        if m:
+            lid, action = m.groups()
+            if method == "GET" and action is None:
+                return self.store.get(lid)
+            if method == "POST" and action == "renew":
+                return self.store.renew(lid, **{k: body[k] for k in RENEW_FIELDS if k in body})
+            if method == "POST" and action == "release":
+                return self.store.release(lid, reason=str(body.get("reason") or "released by holder")[:200])
+        raise BrokerError(404, f"no route for {method} {path}")
+
+
+def _bool(v) -> bool:
+    if isinstance(v, str):
+        return v.strip().lower() not in ("false", "0", "no", "")
+    return bool(v)
+
+
+class Handler(BaseHTTPRequestHandler):
+    app: App  # set on the subclass made in make_server
+    server_version = "gpu-broker"
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, fmt, *args):
+        log.debug("%s %s", self.address_string(), fmt % args)
+
+    def do_GET(self):
+        path = urlsplit(self.path).path
+        if path in ("/", "/index.html"):
+            return self._send(200, DASHBOARD.read_bytes(), "text/html; charset=utf-8")
+        if path == "/healthz":
+            return self._json(200, {"ok": True})
+        if path == "/mcp":
+            return self._json(405, {"error": "use POST for MCP"}, extra={"Allow": "POST"})
+        self._api("GET", path, None)
+
+    def do_POST(self):
+        path = urlsplit(self.path).path
+        if not self._same_origin():
+            return self._json(403, {"error": "cross-origin requests are not allowed"})
+        ctype = self.headers.get("Content-Type", "").split(";")[0].strip().lower()
+        if ctype != "application/json":
+            return self._json(415, {"error": "Content-Type must be application/json"})
+        length = int(self.headers.get("Content-Length") or 0)
+        if length > MAX_BODY:
+            return self._json(413, {"error": "body too large"})
+        raw = self.rfile.read(length) if length else b""
+        try:
+            body = json.loads(raw) if raw else None
+        except json.JSONDecodeError:
+            return self._json(400, {"error": "body is not valid JSON"})
+        if path == "/mcp":
+            resp = self.app.mcp.handle(body)
+            if resp is None:
+                return self._send(202, b"", None)
+            return self._json(200, resp)
+        self._api("POST", path, body)
+
+    def do_DELETE(self):
+        self._json(405, {"error": "method not allowed"})
+
+    def _api(self, method, path, body):
+        if not path.startswith("/api/"):
+            return self._json(404, {"error": "not found"})
+        try:
+            return self._json(200, self.app.call(method, path, body))
+        except BrokerError as e:
+            return self._json(e.status, {"error": e.message})
+        except Exception:  # noqa: BLE001
+            log.exception("error handling %s %s", method, path)
+            return self._json(500, {"error": "internal error"})
+
+    def _same_origin(self) -> bool:
+        # Browsers send Origin on cross-site POSTs. Refusing those stops a web
+        # page Ben visits from making or releasing leases behind his back.
+        origin = self.headers.get("Origin")
+        if not origin:
+            return True
+        return urlsplit(origin).netloc == self.headers.get("Host")
+
+    def _json(self, status, obj, extra=None):
+        self._send(status, json.dumps(obj).encode(), "application/json", extra)
+
+    def _send(self, status, data: bytes, ctype, extra=None):
+        self.send_response(status)
+        if ctype:
+            self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        for k, v in (extra or {}).items():
+            self.send_header(k, v)
+        self.end_headers()
+        self.wfile.write(data)
+
+
+class Server(ThreadingHTTPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+
+
+class Server6(Server):
+    address_family = socket.AF_INET6
+
+
+def make_server(app: App, host: str, port: int) -> Server:
+    handler = type("BoundHandler", (Handler,), {"app": app})
+    cls = Server6 if ":" in host else Server
+    return cls((host, port), handler)
+
+
+def tailscale_addresses() -> list[str]:
+    out = subprocess.run(["tailscale", "ip"], capture_output=True, text=True, timeout=10)
+    return [a.strip() for a in out.stdout.split() if a.strip()]
+
+
+def resolve_bind(cfg: Config, wait: bool = True) -> list[str]:
+    if cfg.bind != "tailscale":
+        return [cfg.bind] if isinstance(cfg.bind, str) else list(cfg.bind)
+    delay = 2.0
+    while True:
+        try:
+            addrs = tailscale_addresses()
+        except (OSError, subprocess.SubprocessError) as e:
+            addrs, err = [], str(e)
+        else:
+            err = "tailscale ip returned no addresses"
+        if addrs:
+            return addrs
+        if not wait:
+            raise RuntimeError(err)
+        log.warning("waiting for a Tailscale address: %s", err)
+        time.sleep(delay)
+        delay = min(delay * 2, 30)
+
+
+def serve(cfg: Config) -> None:
+    os.makedirs(cfg.state_dir, exist_ok=True)
+    store = Store(
+        str(Path(cfg.state_dir) / "broker.db"),
+        default_ttl_s=cfg.default_ttl_minutes * 60,
+        max_ttl_s=cfg.max_ttl_minutes * 60,
+    )
+    monitor = Monitor(cfg)
+    app = App(cfg, store, monitor)
+    monitor.start()
+    app.start_scheduler()
+    servers = []
+    for addr in resolve_bind(cfg):
+        while True:
+            try:
+                servers.append(make_server(app, addr, cfg.port))
+                break
+            except OSError as e:
+                log.warning("cannot bind %s:%s yet (%s); retrying", addr, cfg.port, e)
+                time.sleep(5)
+        host = f"[{addr}]" if ":" in addr else addr
+        log.info("dashboard on http://%s:%s/", host, cfg.port)
+    for s in servers[1:]:
+        threading.Thread(target=s.serve_forever, daemon=True).start()
+    try:
+        servers[0].serve_forever()
+    finally:
+        monitor.stop()
+        app.stop()

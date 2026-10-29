@@ -1,0 +1,251 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GPU broker</title>
+<style>
+  :root {
+    color-scheme: light;
+    --surface: #fcfcfb; --card: #ffffff; --text: #0b0b0b; --text-2: #52514e; --muted: #7a7974;
+    --hairline: rgba(11,11,11,0.10); --grid: #e1e0d9;
+    --accent: #2a78d6; --accent-track: #d6e5f7;
+    --good: #0ca30c; --warning: #fab219; --serious: #ec835a; --critical: #d03b3b;
+    --good-ink: #006300;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      color-scheme: dark;
+      --surface: #1a1a19; --card: #222220; --text: #f0efec; --text-2: #c3c2b7; --muted: #8f8e88;
+      --hairline: rgba(255,255,255,0.10); --grid: #2c2c2a;
+      --accent: #3987e5; --accent-track: #22344b;
+      --good-ink: #0ca30c;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--surface); color: var(--text);
+         font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  header { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 16px;
+           padding: 16px 24px 8px; }
+  h1 { font-size: 20px; margin: 0; font-weight: 600; }
+  h2 { font-size: 15px; font-weight: 600; margin: 28px 0 8px; }
+  .sub { color: var(--text-2); }
+  main { padding: 0 24px 32px; max-width: 1500px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(340px, 1fr)); gap: 16px; margin-top: 8px; }
+  .card { background: var(--card); border: 1px solid var(--hairline); border-radius: 10px; padding: 14px 16px;
+          display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+  .card.unleased { border-color: var(--warning); }
+  .card.offline { opacity: .75; }
+  .row { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+  .name { font-weight: 600; font-size: 16px; }
+  .meta { color: var(--text-2); font-size: 12.5px; }
+  .badge { display: inline-flex; align-items: center; gap: 5px; border-radius: 999px; padding: 1px 9px;
+           font-size: 12px; font-weight: 600; white-space: nowrap; color: #fff; }
+  .badge.free { background: var(--good); }
+  .badge.leased { background: var(--accent); }
+  .badge.unleased { background: var(--warning); color: #0b0b0b; }
+  .badge.offline { background: var(--critical); }
+  .badge.overdue { background: var(--serious); color: #0b0b0b; }
+  .meter-label { display: flex; justify-content: space-between; font-size: 12.5px; color: var(--text-2); }
+  .meter-label b { color: var(--text); font-weight: 600; font-variant-numeric: tabular-nums; }
+  .meter { height: 8px; border-radius: 4px; background: var(--accent-track); overflow: hidden; margin-top: 3px; }
+  .meter > div { height: 100%; background: var(--accent); border-radius: 4px; min-width: 0; transition: width .4s; }
+  .lease { border-top: 1px solid var(--grid); padding-top: 10px; display: grid;
+           grid-template-columns: max-content 1fr; gap: 2px 12px; font-size: 13px; }
+  .lease dt { color: var(--text-2); }
+  .lease dd { margin: 0; overflow-wrap: anywhere; }
+  .warn-line { font-size: 13px; color: var(--text); background: color-mix(in srgb, var(--warning) 18%, transparent);
+               border-radius: 6px; padding: 6px 8px; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; }
+  th { text-align: left; font-weight: 600; color: var(--text-2); font-size: 12px; padding: 4px 8px 4px 0;
+       border-bottom: 1px solid var(--grid); }
+  td { padding: 5px 8px 5px 0; border-bottom: 1px solid var(--grid); vertical-align: top; }
+  td.num { font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .procs td:first-child { font-weight: 500; overflow-wrap: anywhere; }
+  .cmd { color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+  .empty { color: var(--muted); font-size: 13px; }
+  .wide { background: var(--card); border: 1px solid var(--hairline); border-radius: 10px; padding: 8px 16px 12px; overflow-x: auto; }
+  #error { display: none; margin: 8px 24px 0; padding: 8px 12px; border-radius: 8px; color: #fff; background: var(--critical); }
+  .legend { color: var(--text-2); font-size: 12.5px; display: flex; gap: 14px; flex-wrap: wrap; }
+</style>
+</head>
+<body>
+<header>
+  <h1>GPU broker</h1>
+  <span class="sub" id="summary"></span>
+  <span class="sub" id="updated"></span>
+</header>
+<div id="error" role="alert"></div>
+<main>
+  <div class="legend">
+    <span><span class="badge free">✓ Free</span> no lease, nothing running</span>
+    <span><span class="badge leased">● Leased</span> an agent holds it</span>
+    <span><span class="badge unleased">⚠ Unleased use</span> processes with no lease</span>
+    <span><span class="badge offline">✕ Offline</span> host or GPU not responding</span>
+  </div>
+  <div class="grid" id="devices"></div>
+  <h2>Queue</h2>
+  <div class="wide" id="queue"></div>
+  <h2>Recent leases</h2>
+  <div class="wide" id="history"></div>
+</main>
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+
+function h(tag, attrs, ...kids) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v == null || v === false) continue;
+    if (k === "class") el.className = v; else el.setAttribute(k, v);
+  }
+  for (const kid of kids.flat()) {
+    if (kid == null || kid === false) continue;
+    el.append(kid instanceof Node ? kid : String(kid));
+  }
+  return el;
+}
+
+const clock = (ts) => ts ? new Date(ts * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) : "—";
+function dayClock(ts) {
+  if (!ts) return "—";
+  const d = new Date(ts * 1000), today = new Date();
+  if (d.toDateString() === today.toDateString()) return clock(ts);
+  return d.toLocaleDateString([], { month: "short", day: "numeric" }) + " " + clock(ts);
+}
+function dur(s) {
+  s = Math.max(0, Math.round(s));
+  if (s < 60) return s + "s";
+  const m = Math.floor(s / 60);
+  if (m < 60) return m + "m";
+  const hrs = Math.floor(m / 60);
+  if (hrs < 48) return hrs + "h " + (m % 60) + "m";
+  return Math.floor(hrs / 24) + "d " + (hrs % 24) + "h";
+}
+const gb = (mb) => mb == null ? "?" : (mb / 1024).toFixed(1);
+
+function meter(label, value, pct) {
+  const p = pct == null ? 0 : Math.min(100, Math.max(0, pct));
+  return h("div", {},
+    h("div", { class: "meter-label" }, h("span", {}, label), h("b", {}, value)),
+    h("div", { class: "meter", role: "meter", "aria-label": label, "aria-valuemin": 0,
+               "aria-valuemax": 100, "aria-valuenow": Math.round(p) },
+      h("div", { style: `width:${p}%` })));
+}
+
+const BADGE = {
+  free: ["✓", "Free"], leased: ["●", "Leased"], unleased: ["⚠", "Unleased use"], offline: ["✕", "Offline"],
+};
+
+function deviceCard(d, now) {
+  const [icon, text] = BADGE[d.status] || ["?", d.status];
+  const badges = [h("span", { class: "badge " + d.status }, icon + " " + text)];
+  if (d.lease && d.lease.overdue) badges.push(h("span", { class: "badge overdue" }, "⏱ Past ETA"));
+  const head = h("div", { class: "row" },
+    h("div", {}, h("div", { class: "name" }, d.name), h("div", { class: "meta" },
+      `${d.id} · ${d.host} · ${d.memory_gb} GB` + (d.unified_memory ? " unified" : ""))),
+    h("div", {}, badges));
+
+  const parts = [head];
+  if (d.status === "offline") {
+    parts.push(h("div", { class: "meta" }, (d.error || "no data yet") +
+      (d.last_seen ? ` · last seen ${dayClock(d.last_seen)}` : "")));
+  }
+  if (d.mem_total_mb != null || d.util_pct != null) {
+    const extra = [d.temp_c != null ? `${d.temp_c}°C` : null, d.power_w != null ? `${Math.round(d.power_w)} W` : null]
+      .filter(Boolean).join(" · ");
+    parts.push(meter("GPU utilization" + (extra ? " · " + extra : ""),
+      d.util_pct == null ? "?" : d.util_pct + "%", d.util_pct));
+    const memPct = d.mem_total_mb ? 100 * d.mem_used_mb / d.mem_total_mb : null;
+    parts.push(meter(d.unified_memory ? "Memory (shared with the OS)" : "Memory",
+      `${gb(d.mem_used_mb)} / ${gb(d.mem_total_mb)} GB`, memPct));
+  }
+
+  if (d.lease) {
+    const l = d.lease;
+    const eta = l.eta ? `${clock(l.eta)} (${l.eta > now ? "in " + dur(l.eta - now) : dur(now - l.eta) + " ago"})` : "not given";
+    parts.push(h("dl", { class: "lease" },
+      h("dt", {}, "Holder"), h("dd", {}, l.holder),
+      h("dt", {}, "Purpose"), h("dd", {}, l.purpose),
+      h("dt", {}, "Since"), h("dd", {}, `${dayClock(l.granted_at)} (${dur(now - l.granted_at)})`),
+      h("dt", {}, "ETA"), h("dd", {}, eta),
+      h("dt", {}, "Heartbeat"), h("dd", {}, `expires in ${dur(l.expires_at - now)} unless renewed`),
+      h("dt", {}, "Lease"), h("dd", {}, l.id)));
+  }
+  if (d.unleased) {
+    parts.push(h("div", { class: "warn-line" }, "⚠ Processes are using this GPU without a lease."));
+  }
+  if (d.waiting) {
+    parts.push(h("div", { class: "meta" }, `${d.waiting} queued request${d.waiting > 1 ? "s" : ""} can use this device`));
+  }
+
+  if (d.processes.length) {
+    parts.push(h("table", { class: "procs" },
+      h("thead", {}, h("tr", {}, h("th", {}, "Process"), h("th", {}, "User"), h("th", {}, "Memory"), h("th", {}, "Running"))),
+      h("tbody", {}, d.processes.map((p) => h("tr", { title: p.cmd || p.name },
+        h("td", {}, p.label, h("div", { class: "cmd" }, `pid ${p.pid} · ${p.name}` + (p.cwd ? ` · ${p.cwd}` : ""))),
+        h("td", {}, p.user || "?"),
+        h("td", { class: "num" }, p.mem_mb == null ? "?" : gb(p.mem_mb) + " GB"),
+        h("td", { class: "num" }, p.elapsed_s == null ? "?" : dur(p.elapsed_s)))))));
+  } else if (d.status !== "offline") {
+    parts.push(h("div", { class: "empty" }, "No GPU processes"));
+  }
+  return h("section", { class: "card " + d.status, "aria-label": d.name }, parts);
+}
+
+function queueTable(queue, now) {
+  if (!queue.length) return h("div", { class: "empty" }, "Nobody is waiting.");
+  return h("table", {},
+    h("thead", {}, h("tr", {}, ["#", "Holder", "Wants", "Purpose", "Waiting", "ETA asked", "Expires", "Id"].map((t) => h("th", {}, t)))),
+    h("tbody", {}, queue.map((q) => h("tr", {},
+      h("td", { class: "num" }, q.queue_position),
+      h("td", {}, q.holder),
+      h("td", {}, q.device_selector + (q.min_mem_gb ? ` · ≥ ${q.min_mem_gb} GB` : "")),
+      h("td", {}, q.purpose),
+      h("td", { class: "num" }, `since ${clock(q.created_at)} (${dur(now - q.created_at)})`),
+      h("td", { class: "num" }, q.eta_minutes_requested ? dur(q.eta_minutes_requested * 60) : "—"),
+      h("td", { class: "num" }, "in " + dur(q.expires_at - now)),
+      h("td", { class: "num" }, q.id)))));
+}
+
+function historyTable(rows) {
+  if (!rows.length) return h("div", { class: "empty" }, "No finished leases yet.");
+  return h("table", {},
+    h("thead", {}, h("tr", {}, ["Ended", "Device", "Holder", "Purpose", "Held for", "How it ended"].map((t) => h("th", {}, t)))),
+    h("tbody", {}, rows.map((r) => h("tr", {},
+      h("td", { class: "num" }, dayClock(r.ended_at)),
+      h("td", {}, r.device || "(never granted)"),
+      h("td", {}, r.holder),
+      h("td", {}, r.purpose),
+      h("td", { class: "num" }, r.granted_at ? dur(r.ended_at - r.granted_at) : "—"),
+      h("td", {}, `${r.state}: ${r.end_reason || ""}`)))));
+}
+
+async function refresh() {
+  try {
+    const res = await fetch("api/state", { cache: "no-store" });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const s = await res.json();
+    const now = s.now;
+    $("devices").replaceChildren(...s.devices.map((d) => deviceCard(d, now)));
+    $("queue").replaceChildren(queueTable(s.queue, now));
+    $("history").replaceChildren(historyTable(s.history));
+    const count = (st) => s.devices.filter((d) => d.status === st).length;
+    const bits = [`${count("free")} free`, `${count("leased")} leased`];
+    if (count("unleased")) bits.push(`${count("unleased")} with unleased use`);
+    if (count("offline")) bits.push(`${count("offline")} offline`);
+    bits.push(`${s.queue.length} queued`);
+    $("summary").textContent = `${s.server} · ` + bits.join(" · ");
+    $("updated").textContent = "updated " + new Date().toLocaleTimeString([], { hour: "numeric", minute: "2-digit", second: "2-digit" });
+    document.title = `GPU broker (${count("free")} free)`;
+    $("error").style.display = "none";
+  } catch (e) {
+    $("error").textContent = "Cannot load broker state: " + e.message + ". Retrying…";
+    $("error").style.display = "block";
+  }
+}
+refresh();
+setInterval(refresh, 5000);
+</script>
+</body>
+</html>
