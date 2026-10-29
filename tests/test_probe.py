@@ -190,3 +190,11 @@ def test_monitor_goes_offline_when_data_is_stale():
 def test_config_rejects_device_on_unknown_host():
     with pytest.raises(ValueError):
         parse({"hosts": [{"name": "a"}], "devices": [{"id": "x", "host": "b", "index": 0}]})
+
+
+def test_describe_state_without_used_memory():
+    from gpu_broker.mcp import describe_state
+
+    dev = {"id": "s", "name": "S", "memory_gb": 120, "host": "s", "status": "free", "lease": None,
+           "unleased": False, "processes": [], "util_pct": 5, "mem_total_mb": 1000, "mem_used_mb": None}
+    assert "FREE" in describe_state({"devices": [dev], "queue": []})

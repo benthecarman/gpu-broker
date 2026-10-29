@@ -141,8 +141,8 @@ def describe_lease(lease: dict) -> str:
         )
     if lease["state"] == "waiting":
         return (
-            f"Request {lid} is WAITING, position {lease['queue_position']} in the queue for "
-            f"{lease['device_selector']!r}. Renew before {clock_time(lease['expires_at'])} "
+            f"Request {lid} is WAITING for {lease['device_selector']!r}, number "
+            f"{lease['queue_position']} in line for those devices. Renew before {clock_time(lease['expires_at'])} "
             "to keep your place; the renewal shows when it is granted."
         )
     return f"{lid} is {lease['state'].upper()}: {lease.get('end_reason') or ''}".strip()
@@ -152,7 +152,7 @@ def describe_state(state: dict) -> str:
     lines = []
     for d in state["devices"]:
         mem = ""
-        if d.get("mem_total_mb"):
+        if d.get("mem_total_mb") and d.get("mem_used_mb") is not None:
             mem = f", mem {d['mem_used_mb'] / 1024:.1f}/{d['mem_total_mb'] / 1024:.1f} GB"
         util = f", util {d['util_pct']:g}%" if d.get("util_pct") is not None else ""
         procs = ", ".join(sorted({p["label"] for p in d["processes"]})) or "none"

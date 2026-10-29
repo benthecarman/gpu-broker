@@ -203,8 +203,8 @@ function queueTable(queue, now) {
   if (!queue.length) return h("div", { class: "empty" }, "Nobody is waiting.");
   return h("table", {},
     h("thead", {}, h("tr", {}, ["#", "Holder", "Wants", "Purpose", "Waiting", "ETA asked", "Expires", "Id"].map((t) => h("th", {}, t)))),
-    h("tbody", {}, queue.map((q) => h("tr", {},
-      h("td", { class: "num" }, q.queue_position),
+    h("tbody", {}, queue.map((q, i) => h("tr", {},
+      h("td", { class: "num" }, i + 1),
       h("td", {}, q.holder),
       h("td", {}, q.device_selector + (q.min_mem_gb ? ` · ≥ ${q.min_mem_gb} GB` : "")),
       h("td", {}, q.purpose),

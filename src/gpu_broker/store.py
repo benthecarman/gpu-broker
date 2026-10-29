@@ -271,11 +271,14 @@ class Store:
         v["eta_minutes_requested"] = duration_s / 60 if duration_s else None
         v["device_selector"] = v.pop("selector")
         if v["state"] == WAITING:
-            ahead = self.db.execute(
-                "SELECT COUNT(*) FROM leases WHERE state = ? AND (created_at < ? OR"
+            earlier = self.db.execute(
+                "SELECT selector, min_mem_gb FROM leases WHERE state = ? AND (created_at < ? OR"
                 " (created_at = ? AND rowid < (SELECT rowid FROM leases WHERE id = ?)))",
                 (WAITING, row["created_at"], row["created_at"], row["id"]),
-            ).fetchone()[0]
+            ).fetchall()
+            # Only count waiters that compete for at least one of my devices.
+            mine = [d for d in self.devices.values() if d.matches(row["selector"], row["min_mem_gb"])]
+            ahead = sum(1 for e in earlier if not mine or any(d.matches(*e) for d in mine))
             v["queue_position"] = ahead + 1
         if v["state"] in LIVE_STATES:
             v["expires_in_s"] = max(0.0, row["expires_at"] - now)

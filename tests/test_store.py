@@ -234,3 +234,18 @@ def test_snapshot_lists_active_queue_and_history(store):
     assert [l["id"] for l in snap["active"]] == [a["id"]]
     assert [q["holder"] for q in snap["queue"]] == ["b"]
     assert [h["id"] for h in snap["history"]] == [c["id"]]
+
+
+def test_queue_position_counts_only_competing_waiters(store, clock):
+    store.request("a", "x", device="rtx5090")
+    store.request("b", "x", device="spark")
+    store.request("c", "x", device="spark")
+    clock.t += 1
+    spark_waiter = store.request("d", "x", device="spark")
+    clock.t += 1
+    gpu_waiter = store.request("e", "x", device="rtx5090")
+    clock.t += 1
+    any_waiter = store.request("f", "x", device="any", min_mem_gb=24)
+    assert spark_waiter["queue_position"] == 1
+    assert gpu_waiter["queue_position"] == 1
+    assert any_waiter["queue_position"] == 3
