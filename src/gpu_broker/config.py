@@ -49,6 +49,7 @@ class Config:
     hosts: list[HostConfig] = field(default_factory=list)
     devices: list[DeviceConfig] = field(default_factory=list)
     client_url: str | None = None
+    allowed_hosts: list[str] = field(default_factory=list)
 
     def __post_init__(self):
         if not self.hosts:
@@ -108,4 +109,5 @@ def parse(raw: dict) -> Config:
         hosts=hosts,
         devices=devices,
         client_url=client.get("url"),
+        allowed_hosts=list(server.get("allowed_hosts", [])),
     )

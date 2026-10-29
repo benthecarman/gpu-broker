@@ -256,3 +256,66 @@ def test_cli_wait_timeout_leaves_queue(server):
     assert p.returncode == 3
     assert json.loads(p.stdout)["state"] == "cancelled"
     assert c.call("GET", "/api/state")["queue"] == []
+
+
+def send_raw(url, data: bytes, wait=1.0) -> bytes:
+    host, port = url.removeprefix("http://").split(":")
+    with socket.create_connection((host, int(port)), timeout=5) as s:
+        s.sendall(data)
+        s.settimeout(wait)
+        out = b""
+        try:
+            while chunk := s.recv(65536):
+                out += chunk
+        except TimeoutError:
+            pass
+    return out
+
+
+def post_bytes(host, path, body: bytes, extra="") -> bytes:
+    return (
+        f"POST {path} HTTP/1.1\r\nHost: {host}\r\nContent-Type: application/json\r\n"
+        f"Content-Length: {len(body)}\r\n{extra}\r\n"
+    ).encode() + body
+
+
+def test_rejected_post_body_is_not_run_as_a_second_request(server):
+    c = Client(server)
+    victim = c.call("POST", "/api/leases", {"holder": "victim", "purpose": "x", "device": "small"})
+    host = server.removeprefix("http://")
+    inner = post_bytes(host, f"/api/leases/{victim['id']}/release", b"{}")
+    outer = post_bytes(host, "/api/leases", inner, extra="Origin: https://evil.example\r\n")
+    out = send_raw(server, outer)
+    assert out.startswith(b"HTTP/1.1 403")
+    assert b"HTTP/1.1 200" not in out
+    assert c.call("GET", f"/api/leases/{victim['id']}")["state"] == "active"
+
+
+def test_unknown_host_header_is_refused(server):
+    port = server.rsplit(":", 1)[1]
+    body = json.dumps({"holder": "evil", "purpose": "x"}).encode()
+    status, _ = raw(server, "POST", "/api/leases", body,
+                    {"Content-Type": "application/json", "Host": f"evil.example:{port}",
+                     "Origin": f"http://evil.example:{port}"})
+    assert status == 421
+    status, _ = raw(server, "GET", "/api/state", None, {"Host": f"evil.example:{port}"})
+    assert status == 421
+    status, _ = raw(server, "GET", "/api/state", None, {"Host": f"localhost:{port}"})
+    assert status == 200
+
+
+@pytest.mark.parametrize("length", ["-1", "abc"])
+def test_bad_content_length_gets_400(server, length):
+    host = server.removeprefix("http://")
+    req = (f"POST /api/leases HTTP/1.1\r\nHost: {host}\r\nContent-Type: application/json\r\n"
+           f"Content-Length: {length}\r\n\r\n").encode()
+    assert send_raw(server, req).startswith(b"HTTP/1.1 400")
+
+
+def test_null_optional_fields_mean_not_given(server):
+    c = Client(server)
+    c.call("POST", "/api/leases", {"holder": "a", "purpose": "x", "device": "small"})
+    w = c.call("POST", "/api/leases", {"holder": "b", "purpose": "y", "device": "small", "queue": None,
+                                       "eta_minutes": None, "ttl_minutes": None, "min_mem_gb": None})
+    assert w["state"] == "waiting"
+    assert c.call("POST", f"/api/leases/{w['id']}/renew", {"eta_minutes": None, "purpose": None})["purpose"] == "y"

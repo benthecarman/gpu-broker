@@ -5,6 +5,10 @@
 # and nothing else. Or give an address or a list of addresses.
 bind = "tailscale"
 port = 7878
+# The daemon only answers requests whose Host header is one of its bind
+# addresses, this machine's host name, its MagicDNS name, or localhost.
+# That blocks DNS-rebinding tricks from web pages. Add any other names here.
+# allowed_hosts = ["gpus.example"]
 # state_dir = "~/.local/state/gpu-broker"
 
 [leases]

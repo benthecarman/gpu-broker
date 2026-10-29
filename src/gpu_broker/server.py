@@ -34,6 +34,9 @@ class App:
         self.store = store
         self.monitor = monitor
         self.mcp = McpHandler(self.call)
+        hostname = socket.gethostname().lower()
+        self.allowed_hosts = {"localhost", "127.0.0.1", "::1", hostname}
+        self.allowed_hosts.update(h.lower().rstrip(".") for h in cfg.allowed_hosts)
         self._stop = threading.Event()
 
     def sync(self) -> None:
@@ -104,7 +107,7 @@ class App:
                 return self.store.snapshot()
             if method == "POST":
                 self.sync()
-                args = {k: body[k] for k in REQUEST_FIELDS if k in body}
+                args = _fields(body, REQUEST_FIELDS)
                 if "queue" in args:
                     args["queue"] = _bool(args["queue"])
                 return self._with_processes(self.store.request(**args))
@@ -115,7 +118,7 @@ class App:
                 return self._with_processes(self.store.get(lid))
             if method == "POST" and action == "renew":
                 return self._with_processes(
-                    self.store.renew(lid, **{k: body[k] for k in RENEW_FIELDS if k in body})
+                    self.store.renew(lid, **_fields(body, RENEW_FIELDS))
                 )
             if method == "POST" and action == "release":
                 return self.store.release(lid, reason=str(body.get("reason") or "released by holder")[:200])
@@ -130,6 +133,11 @@ class App:
                 for p in (dev["processes"] if dev else [])
             ]
         return lease
+
+
+def _fields(body: dict, names) -> dict:
+    # MCP clients often send null for optional arguments; null means "not given".
+    return {k: body[k] for k in names if body.get(k) is not None}
 
 
 def _bool(v) -> bool:
@@ -148,6 +156,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         path = urlsplit(self.path).path
+        if not self._known_host():
+            return self._reject(421, "unknown Host header")
         if path in ("/", "/index.html"):
             return self._send(200, DASHBOARD.read_bytes(), "text/html; charset=utf-8")
         if path == "/healthz":
@@ -158,14 +168,21 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         path = urlsplit(self.path).path
+        if not self._known_host():
+            return self._reject(421, "unknown Host header")
         if not self._same_origin():
-            return self._json(403, {"error": "cross-origin requests are not allowed"})
+            return self._reject(403, "cross-origin requests are not allowed")
         ctype = self.headers.get("Content-Type", "").split(";")[0].strip().lower()
         if ctype != "application/json":
-            return self._json(415, {"error": "Content-Type must be application/json"})
-        length = int(self.headers.get("Content-Length") or 0)
+            return self._reject(415, "Content-Type must be application/json")
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            length = -1
+        if length < 0:
+            return self._reject(400, "bad Content-Length")
         if length > MAX_BODY:
-            return self._json(413, {"error": "body too large"})
+            return self._reject(413, "body too large")
         raw = self.rfile.read(length) if length else b""
         try:
             body = json.loads(raw) if raw else None
@@ -179,7 +196,16 @@ class Handler(BaseHTTPRequestHandler):
         self._api("POST", path, body)
 
     def do_DELETE(self):
-        self._json(405, {"error": "method not allowed"})
+        self._reject(405, "method not allowed")
+
+    do_PUT = do_PATCH = do_DELETE
+
+    def _reject(self, status, message):
+        # The body was not read. Close the connection so the unread bytes
+        # can't be parsed as a second request on the same keep-alive
+        # connection, one that would skip these checks.
+        self.close_connection = True
+        self._json(status, {"error": message}, extra={"Connection": "close"})
 
     def _api(self, method, path, body):
         if not path.startswith("/api/"):
@@ -191,6 +217,15 @@ class Handler(BaseHTTPRequestHandler):
         except Exception:  # noqa: BLE001
             log.exception("error handling %s %s", method, path)
             return self._json(500, {"error": "internal error"})
+
+    def _known_host(self) -> bool:
+        # A DNS-rebinding page reaches us under its own host name. Only answer
+        # to the names and addresses the daemon is actually served under.
+        host = self.headers.get("Host")
+        if host is None:
+            return True  # not a browser; browsers always send Host
+        name = urlsplit("//" + host).hostname or ""
+        return name.lower().rstrip(".") in self.app.allowed_hosts
 
     def _same_origin(self) -> bool:
         # Browsers send Origin on cross-site POSTs. Refusing those stops a web
@@ -228,12 +263,26 @@ class Server6(Server):
 def make_server(app: App, host: str, port: int) -> Server:
     handler = type("BoundHandler", (Handler,), {"app": app})
     cls = Server6 if ":" in host else Server
+    app.allowed_hosts.add(host.lower())
     return cls((host, port), handler)
 
 
 def tailscale_addresses() -> list[str]:
     out = subprocess.run(["tailscale", "ip"], capture_output=True, text=True, timeout=10)
     return [a.strip() for a in out.stdout.split() if a.strip()]
+
+
+def tailscale_dns_name() -> str | None:
+    """This machine's MagicDNS name, like ben-ai-server.tail56f8c.ts.net."""
+    try:
+        out = subprocess.run(
+            ["tailscale", "status", "--self", "--peers=false", "--json"],
+            capture_output=True, text=True, timeout=10,
+        )
+        name = json.loads(out.stdout)["Self"]["DNSName"]
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
+        return None
+    return name.rstrip(".").lower() or None
 
 
 def resolve_bind(cfg: Config, wait: bool = True) -> list[str]:
@@ -268,7 +317,14 @@ def serve(cfg: Config) -> None:
     monitor.start()
     app.start_scheduler()
     servers = []
-    for addr in resolve_bind(cfg):
+    addrs = resolve_bind(cfg)
+    if cfg.bind == "tailscale":
+        dns_name = tailscale_dns_name()
+        if dns_name:
+            app.allowed_hosts.update({dns_name, dns_name.split(".")[0]})
+        else:
+            log.warning("could not read the MagicDNS name; add it to [server] allowed_hosts")
+    for addr in addrs:
         while True:
             try:
                 servers.append(make_server(app, addr, cfg.port))
