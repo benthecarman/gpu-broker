@@ -5,11 +5,11 @@ gpu-broker shows who is using each GPU on ben-ai-server and the two DGX Sparks, 
 It has four parts, all in one Python package with no dependencies outside the standard library:
 
 - A daemon that polls every GPU (utilization, memory, processes) and keeps leases and a queue in SQLite.
-- A web dashboard, served by the daemon on the Tailscale address only.
+- A web dashboard. The daemon listens on 127.0.0.1:7878, and the `svc:gpu-broker` Tailscale Service puts it on the tailnet over HTTPS.
 - An MCP server, both over HTTP (`/mcp` on the daemon) and over stdio (`gpu-broker mcp`).
 - A CLI, `gpu-broker`, including `gpu-broker run`, which holds a lease for as long as a command runs.
 
-Dashboard: <http://ben-ai-server.tail56f8c.ts.net:7878/> (or <http://100.84.214.22:7878/>).
+Dashboard: <https://gpu-broker.tail56f8c.ts.net/>
 
 ## How it works
 
@@ -46,34 +46,37 @@ A lease is an agreement between agents. The broker never stops a process. If a d
 
 ## Run it
 
-You need Python 3.11 or newer, plus `nvidia-smi`, `ssh`, `tailscale` and (optionally) `docker` on the PATH. ben-ai-server already has all of these. No `nix` changes are needed. tailscaled accepts tailnet traffic on `tailscale0` before the NixOS firewall sees it, so port 7878 is reachable from the Sparks without opening it in `networking.firewall`.
+### On ben-ai-server (NixOS)
+
+The NixOS config (`~/nixos-server-config`, which is `~/projects/nixos-config-dev-server`) runs the daemon as a system service. This repo's flake exports the package and a module (`nix/module.nix`). The config pulls it in as the flake input `gpu-broker` (`git+file:///home/ben/projects/gpu-broker`) and sets it up in `modules/services/gpu-broker.nix`:
+
+- `services.gpu-broker` runs `gpu-broker serve` as ben. The probe gets ben's SSH keys for the Sparks, nvidia-smi from the NVIDIA driver package, and docker to name containers. ben is in the docker group.
+- The module writes the hosts and GPUs into a TOML file in the Nix store, in the same format as `config.example.toml`. State lives in `/var/lib/gpu-broker/broker.db`.
+- `server.tailnetServices.gpu-broker` serves `svc:gpu-broker` on HTTPS port 443 and proxies to `http://127.0.0.1:7878`. That is the same as `tailscale serve --service=svc:gpu-broker --https=443 127.0.0.1:7878`, but declarative.
+- `server.benUnits` lets ben run `systemctl restart gpu-broker` without sudo. Logs: `journalctl -u gpu-broker -f`.
+- The `gpu-broker` CLI is on the system PATH.
+
+The input points at the committed state of this repo, so a change here reaches the server in three steps. Commit it. Then run `nix flake update gpu-broker` in the config repo and commit that. Then run `sudo nixos-rebuild switch --flake ~/nixos-server-config#ben-ai-server`.
+
+The daemon has no SSH agent, so the key it uses for the Sparks must work without one. `env -u SSH_AUTH_SOCK ssh -o BatchMode=yes ben@100.80.171.117 true` checks this.
+
+### By hand, for development
+
+You need Python 3.11 or newer, plus `nvidia-smi`, `ssh` and (optionally) `docker` on the PATH. Use another port, since the service already has 7878:
 
 ```bash
-mkdir -p ~/.config/gpu-broker
-cp config.example.toml ~/.config/gpu-broker/config.toml   # Ben's hosts and GPUs are already in it
-PYTHONPATH=src python3 -m gpu_broker serve                # foreground, Ctrl-C to stop
+sed 's/^port = 7878/port = 7879/' config.example.toml > /tmp/gpu-broker-dev.toml
+PYTHONPATH=src python3 -m gpu_broker --config /tmp/gpu-broker-dev.toml serve
+PYTHONPATH=src python3 -m gpu_broker --url http://127.0.0.1:7879 status
 ```
 
-`bind = "tailscale"` makes the daemon bind to every address `tailscale ip` reports (IPv4 and IPv6) and nothing else. If Tailscale is not up yet, the daemon waits for it. State lives in `~/.local/state/gpu-broker/broker.db`.
-
-### As a user systemd service
-
-`contrib/gpu-broker.service` runs the daemon from this checkout. User lingering is already on for ben (`linger = true` in the NixOS config), so the service keeps running with nobody logged in.
-
-```bash
-mkdir -p ~/.config/systemd/user
-ln -s ~/projects/gpu-broker/contrib/gpu-broker.service ~/.config/systemd/user/
-systemctl --user daemon-reload
-systemctl --user enable --now gpu-broker
-journalctl --user -u gpu-broker -f        # logs
-```
-
-The service has no SSH agent, so the key it uses for the Sparks must work without one. `env -u SSH_AUTH_SOCK ssh -o BatchMode=yes ben@100.80.171.117 true` checks this. It works today.
+`bind = "tailscale"` is also supported, for a machine without a Tailscale Service. It binds to every address `tailscale ip` reports, and nothing else.
 
 ### Tests
 
 ```bash
 uv run --with pytest pytest -q
+nix build            # the package build runs the tests too
 ```
 
 ## Use it from agents
@@ -83,16 +86,14 @@ uv run --with pytest pytest -q
 The HTTP transport needs no install, so it works the same on ben-ai-server, the Sparks, and anywhere else on the tailnet:
 
 ```bash
-claude mcp add --transport http --scope user gpu-broker http://ben-ai-server.tail56f8c.ts.net:7878/mcp
+claude mcp add --transport http --scope user gpu-broker https://gpu-broker.tail56f8c.ts.net/mcp
 ```
 
-Use `--scope project` instead (it writes `.mcp.json`) to turn it on for one repo only. A stdio version is there for when the daemon should be reached through the CLI:
+Use `--scope project` instead (it writes `.mcp.json`) to turn it on for one repo only. On ben-ai-server there is also a stdio version, which talks to the same URL through the CLI:
 
 ```bash
-claude mcp add --scope user gpu-broker -e PYTHONPATH=$HOME/projects/gpu-broker/src -- python3 -m gpu_broker mcp
+claude mcp add --scope user gpu-broker -- gpu-broker mcp
 ```
-
-Use the MagicDNS name, not plain `ben-ai-server`. On the server itself `/etc/hosts` maps `ben-ai-server` to `127.0.0.2`, and the daemon does not listen there.
 
 ### Paseo agents
 
@@ -100,9 +101,8 @@ Paseo runs Claude Code and Codex as normal subprocesses of `paseo.service`, as b
 
 ```toml
 [mcp_servers.gpu-broker]
-command = "python3"
-args = ["-m", "gpu_broker", "mcp"]
-env = { PYTHONPATH = "/home/ben/projects/gpu-broker/src" }
+command = "gpu-broker"
+args = ["mcp"]
 ```
 
 ### MCP tools
@@ -118,11 +118,9 @@ The server's MCP `instructions` tell agents what to do: list, request with a nam
 
 ## CLI
 
-On ben-ai-server, with the config in place, the CLI finds the daemon by itself. Elsewhere it uses `http://ben-ai-server.tail56f8c.ts.net:7878`. `--url` and `$GPU_BROKER_URL` override both.
+The CLI talks to `https://gpu-broker.tail56f8c.ts.net` unless `--url`, `$GPU_BROKER_URL` or `[client] url` in `~/.config/gpu-broker/config.toml` says otherwise. It is installed on ben-ai-server. From a checkout elsewhere, run it as `PYTHONPATH=src python3 -m gpu_broker`.
 
 ```bash
-alias gpu-broker='PYTHONPATH=~/projects/gpu-broker/src python3 -m gpu_broker'
-
 gpu-broker status                                  # devices, leases, queue
 gpu-broker request -d rtx5090 -p "qwen 27B eval" --eta 90
 gpu-broker request -d any -m 24 -p "LoRA" --wait   # queue, keep renewing until granted
@@ -139,7 +137,7 @@ gpu-broker run -m 12 -p "embeddings" --eta 20 -- python embed.py
 On the Sparks, without a checkout, talk to the HTTP API with curl:
 
 ```bash
-B=http://ben-ai-server.tail56f8c.ts.net:7878
+B=https://gpu-broker.tail56f8c.ts.net
 curl -s $B/api/leases -H 'Content-Type: application/json' \
   -d '{"holder":"me@spark-alpha","purpose":"70B eval","device":"spark-alpha","eta_minutes":120}'
 curl -s -X POST $B/api/leases/L-1a2b3c4d/renew -H 'Content-Type: application/json' -d '{}'
@@ -162,8 +160,8 @@ curl -s -X POST $B/api/leases/L-1a2b3c4d/release -H 'Content-Type: application/j
 There is no login. Anyone on the tailnet can make or release leases, which is fine for one person's tailnet. Web pages are a different matter, since a browser on the tailnet could be made to send requests. Three checks stop that:
 
 - POSTs must be `application/json`, which a plain cross-site form can't send.
-- A POST whose `Origin` doesn't match the address it was sent to gets a 403, and the connection is closed so a request hidden in its body can't run.
-- The daemon answers only to its own names: the bind addresses, the host name, the MagicDNS name, `localhost`, and any `[server] allowed_hosts`. Anything else gets a 421. This blocks DNS rebinding.
+- The daemon answers only to its own names: the bind addresses, the host name, `localhost`, the MagicDNS name when it binds to Tailscale, and `[server] allowed_hosts`. On ben-ai-server the last of these is `gpu-broker.tail56f8c.ts.net`. A request with any other `Host` gets a 421. This blocks DNS rebinding.
+- A POST whose `Origin` isn't one of those names gets a 403. The connection is closed, so a request hidden in its body can't run.
 
 ## Layout
 
@@ -171,10 +169,13 @@ There is no login. Anyone on the tailnet can make or release leases, which is fi
 src/gpu_broker/
   store.py        leases, queue, scheduler (SQLite)
   probe.py        probe script, parser, process labels, Monitor threads
-  server.py       HTTP API, dashboard, /mcp, Tailscale binding
+  server.py       HTTP API, dashboard, /mcp, binding
   mcp.py          MCP tools and JSON-RPC handling (HTTP and stdio)
   cli.py          command line
   dashboard.html  the dashboard, one static page that polls /api/state
-config.example.toml
-contrib/gpu-broker.service
+nix/
+  package.nix     the Python package; its build runs the tests
+  module.nix      NixOS module, services.gpu-broker
+flake.nix
+config.example.toml   the settings, as the NixOS module writes them
 ```

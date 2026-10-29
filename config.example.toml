@@ -1,24 +1,28 @@
-# gpu-broker configuration. Copy to ~/.config/gpu-broker/config.toml.
+# gpu-broker configuration. On ben-ai-server the NixOS module writes this
+# file from services.gpu-broker.settings; by hand, pass it with --config or
+# copy it to ~/.config/gpu-broker/config.toml.
 
 [server]
-# "tailscale" binds to every address `tailscale ip` reports (IPv4 and IPv6),
-# and nothing else. Or give an address or a list of addresses.
-bind = "tailscale"
+# An address or a list of addresses. "tailscale" binds to every address
+# `tailscale ip` reports, and nothing else. On ben-ai-server the daemon
+# stays on localhost and the svc:gpu-broker Tailscale Service proxies to it.
+bind = "127.0.0.1"
 port = 7878
-# The daemon only answers requests whose Host header is one of its bind
-# addresses, this machine's host name, its MagicDNS name, or localhost.
-# That blocks DNS-rebinding tricks from web pages. Add any other names here.
-# allowed_hosts = ["gpus.example"]
+# The daemon only answers requests whose Host header (and, for POSTs, the
+# Origin) is one of its bind addresses, this machine's host name,
+# localhost, or a name listed here. That blocks DNS-rebinding tricks from
+# web pages. List the name a proxy serves it under.
+allowed_hosts = ["gpu-broker.tail56f8c.ts.net"]
 # state_dir = "~/.local/state/gpu-broker"
 
 [leases]
 default_ttl_minutes = 30
 max_ttl_minutes = 1440
 
-[client]
-# What the CLI and `gpu-broker mcp` talk to. The MagicDNS name works on every
-# tailnet host; plain "ben-ai-server" is 127.0.0.2 on the server itself.
-url = "http://ben-ai-server.tail56f8c.ts.net:7878"
+# [client]
+# What the CLI and `gpu-broker mcp` talk to, if not the default,
+# https://gpu-broker.tail56f8c.ts.net.
+# url = "http://127.0.0.1:7878"
 
 # Hosts without `ssh` are probed on this machine. The others are probed with
 # `ssh <ssh> sh -s` running a read-only script (nvidia-smi queries, /proc,
