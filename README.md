@@ -36,7 +36,7 @@ A request and the lease it becomes share one id (`L-1a2b3c4d`). Its state moves 
 
 - A lease is exclusive. One holder per device.
 - A request names a device id (`rtx5090`), a tag (`spark`, `local`), a host name (`ben-ai-server`), a comma-separated list of these, or `any`. It can also ask for `min_mem_gb` of total memory.
-- The queue is first come, first served. A later request can still take a device that no earlier waiter can use. When several devices fit, the smallest one wins, so a 16 GB job doesn't take the 120 GB Spark while the 5060 Ti is free.
+- The queue is first come, first served. A request's `queue_position` counts only the earlier requests that want one of the same devices. A later request can still take a device that no earlier waiter can use. When several devices fit, the smallest one wins, so a 16 GB job doesn't take the 120 GB Spark while the 5060 Ti is free.
 - Every waiting request and every lease has a TTL (30 minutes by default, 24 hours at most). Renewing resets it. If the holder stops renewing, the lease expires and the next waiter gets the device. This is how a dead agent loses its GPU.
 - The ETA is the holder's own estimate. Nothing enforces it. Past the ETA the dashboard shows "Past ETA".
 - Offline devices are not handed out.
@@ -159,7 +159,11 @@ curl -s -X POST $B/api/leases/L-1a2b3c4d/release -H 'Content-Type: application/j
 | `POST /mcp` | MCP JSON-RPC (Streamable HTTP, JSON responses) |
 | `GET /healthz` | `{"ok": true}` |
 
-There is no login. Anyone on the tailnet can make or release leases, which is fine for one person's tailnet. POSTs must be `application/json`, and the daemon refuses any POST whose `Origin` doesn't match its own address. A web page open in a browser on the tailnet therefore can't change leases.
+There is no login. Anyone on the tailnet can make or release leases, which is fine for one person's tailnet. Web pages are a different matter, since a browser on the tailnet could be made to send requests. Three checks stop that:
+
+- POSTs must be `application/json`, which a plain cross-site form can't send.
+- A POST whose `Origin` doesn't match the address it was sent to gets a 403, and the connection is closed so a request hidden in its body can't run.
+- The daemon answers only to its own names: the bind addresses, the host name, the MagicDNS name, `localhost`, and any `[server] allowed_hosts`. Anything else gets a 421. This blocks DNS rebinding.
 
 ## Layout
 
