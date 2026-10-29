@@ -27,9 +27,14 @@ max_ttl_minutes = 1440
 # Hosts without `ssh` are probed on this machine. The others are probed with
 # `ssh <ssh> sh -s` running a read-only script (nvidia-smi queries, /proc,
 # docker ps), so key-based SSH must work non-interactively.
+#
+# ignore_processes lists process labels (as the dashboard shows them; glob
+# patterns work) to leave out. They are not shown and don't count as
+# unleased use. Their memory still counts in the device's memory use.
 [[hosts]]
 name = "ben-ai-server"
 poll_seconds = 5
+ignore_processes = ["comfyui.service"]
 
 [[hosts]]
 name = "spark-alpha"

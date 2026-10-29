@@ -26,6 +26,8 @@ Each GPU process gets a label that says who owns it:
 | `paseo:<id>/<worktree>` | a Paseo agent, from the process's working directory |
 | `python3` | none of the above, so the process name |
 
+A host's `ignore_processes` setting lists labels to leave out entirely, as glob patterns. On ben-ai-server that is `comfyui.service`, which holds little memory and doesn't need a lease. Ignored processes don't show and don't count as unleased use, but their memory still counts toward the device's memory use.
+
 Command lines on the dashboard have anything that looks like a key, token or password replaced with `***`.
 
 The DGX Spark's GB10 shares memory with the OS, and `nvidia-smi` reports its memory as `[N/A]`. For those devices the dashboard shows system memory (`MemTotal - MemAvailable`) instead.

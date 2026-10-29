@@ -26,6 +26,9 @@ class HostConfig:
     name: str
     ssh: str | None = None  # "user@host"; None means probe this machine
     poll_seconds: float = 5.0
+    # Process labels (glob patterns) to leave out, such as a service whose
+    # GPU use doesn't matter. They don't count as unleased use either.
+    ignore_processes: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -76,6 +79,7 @@ def parse(raw: dict) -> Config:
             name=h["name"],
             ssh=h.get("ssh"),
             poll_seconds=float(h.get("poll_seconds", 15 if h.get("ssh") else 5)),
+            ignore_processes=list(h.get("ignore_processes", [])),
         )
         for h in raw.get("hosts", [])
     ]

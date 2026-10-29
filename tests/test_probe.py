@@ -164,6 +164,16 @@ def test_monitor_merges_config_and_live_data():
     assert infos["spark1"].matches("spark", 64)
 
 
+def test_monitor_leaves_out_ignored_processes():
+    cfg = parse({"hosts": [{"name": "local", "ignore_processes": ["comfyui.service", "paseo:*"]}]})
+    m = Monitor(cfg, runner=fake_runner({"local": LOCAL}), clock=lambda: 1000.0)
+    m.poll(cfg.hosts[0])
+    devs = {d["id"]: d for d in m.devices()}
+    assert devs["local-gpu1"]["processes"] == []
+    assert devs["local-gpu1"]["mem_used_mb"] == 276
+    assert [p["label"] for p in devs["local-gpu0"]["processes"]] == ["docker:local-model"]
+
+
 def test_monitor_marks_failed_host_offline_but_keeps_device():
     m = Monitor(
         CFG,

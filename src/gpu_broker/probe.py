@@ -8,6 +8,7 @@ or remotely through ``ssh host sh -s``. It only queries nvidia-smi, reads
 from __future__ import annotations
 
 import csv
+import fnmatch
 import logging
 import re
 import subprocess
@@ -352,7 +353,11 @@ class Monitor:
         if memory_gb is None and mem_total:
             memory_gb = round(mem_total / 1024)
         uuid = uuid or (gpu.uuid if gpu else None)
-        dev_procs = [p for p in procs if gpu and p.gpu_uuid == gpu.uuid]
+        dev_procs = [
+            p for p in procs
+            if gpu and p.gpu_uuid == gpu.uuid
+            and not any(fnmatch.fnmatchcase(p.label or "", pat) for pat in host.ignore_processes)
+        ]
         return {
             "id": dev_id,
             "name": name or (gpu.name if gpu else dev_id),
