@@ -202,6 +202,78 @@ def test_mcp_over_http(server):
     assert resp["error"]["code"] == -32601
 
 
+MODERN = "2026-07-28"
+
+
+def modern_post(url, mid, method, params=None, headers=None, version=MODERN):
+    params = dict(params or {})
+    params["_meta"] = {"io.modelcontextprotocol/protocolVersion": version,
+                       "io.modelcontextprotocol/clientCapabilities": {},
+                       "io.modelcontextprotocol/clientInfo": {"name": "t", "version": "0"}}
+    hdrs = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream",
+            "MCP-Protocol-Version": version, "Mcp-Method": method}
+    if method == "tools/call":
+        hdrs["Mcp-Name"] = params["name"]
+    hdrs.update(headers or {})
+    msg = {"jsonrpc": "2.0", "id": mid, "method": method, "params": params}
+    status, body = raw(url, "POST", "/mcp", json.dumps(msg).encode(),
+                       {k: v for k, v in hdrs.items() if v is not None})
+    return status, json.loads(body)
+
+
+def test_modern_mcp_over_http(server):
+    status, resp = modern_post(server, 1, "server/discover")
+    assert status == 200
+    r = resp["result"]
+    assert r["resultType"] == "complete"
+    assert r["supportedVersions"][0] == MODERN and "2025-06-18" in r["supportedVersions"]
+    assert "tools" in r["capabilities"] and r["instructions"]
+    assert r["_meta"]["io.modelcontextprotocol/serverInfo"]["name"] == "gpu-broker"
+    assert r["cacheScope"] == "public" and r["ttlMs"] > 0
+
+    status, resp = modern_post(server, 2, "tools/list")
+    r = resp["result"]
+    assert status == 200 and r["resultType"] == "complete" and "ttlMs" in r and "cacheScope" in r
+    assert [t["name"] for t in r["tools"]] == ["list_gpus", "request_gpu", "renew_gpu_lease", "release_gpu"]
+
+    status, resp = modern_post(server, 3, "tools/call", {"name": "request_gpu", "arguments": {
+        "holder": "modern", "purpose": "p", "device": "big"}})
+    r = resp["result"]
+    assert status == 200 and r["resultType"] == "complete" and not r.get("isError")
+    assert "ACTIVE on big" in r["content"][0]["text"]
+
+    # ping and initialize belong to the old protocol.
+    status, resp = modern_post(server, 4, "ping")
+    assert status == 404 and resp["error"]["code"] == -32601
+
+
+def test_modern_mcp_headers_must_match_body(server):
+    cases = [
+        {"MCP-Protocol-Version": None},
+        {"MCP-Protocol-Version": "2025-11-25"},
+        {"Mcp-Method": None},
+        {"Mcp-Method": "tools/list"},
+        {"Mcp-Name": None},
+        {"Mcp-Name": "release_gpu"},
+        {"Mcp-Name": "=?base64?!!!?="},
+    ]
+    for hdrs in cases:
+        status, resp = modern_post(server, 1, "tools/call", {"name": "list_gpus", "arguments": {}}, hdrs)
+        assert (status, resp["error"]["code"]) == (400, -32020), hdrs
+    # A name sent in the base64 form is decoded before the comparison.
+    status, resp = modern_post(server, 2, "tools/call", {"name": "list_gpus", "arguments": {}},
+                               {"Mcp-Name": "=?base64?bGlzdF9ncHVz?="})
+    assert status == 200 and resp["result"]["resultType"] == "complete"
+
+
+def test_modern_mcp_rejects_unknown_version(server):
+    status, resp = modern_post(server, 1, "tools/list", version="2099-01-01")
+    assert status == 400
+    err = resp["error"]
+    assert err["code"] == -32022
+    assert err["data"]["requested"] == "2099-01-01" and MODERN in err["data"]["supported"]
+
+
 def test_mcp_over_stdio(server):
     msgs = [
         {"jsonrpc": "2.0", "id": 1, "method": "initialize",
@@ -214,6 +286,22 @@ def test_mcp_over_stdio(server):
     lines = [json.loads(l) for l in proc.stdout.splitlines()]
     assert [l["id"] for l in lines] == [1, 2]
     assert "ACTIVE on big" in lines[1]["result"]["content"][0]["text"]
+
+
+def test_modern_mcp_over_stdio(server):
+    meta = {"io.modelcontextprotocol/protocolVersion": MODERN}
+    msgs = [
+        {"jsonrpc": "2.0", "id": 1, "method": "server/discover", "params": {"_meta": meta}},
+        {"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+         "params": {"_meta": meta, "name": "list_gpus", "arguments": {}}},
+        {"jsonrpc": "2.0", "id": 3, "method": "tools/list",
+         "params": {"_meta": {"io.modelcontextprotocol/protocolVersion": "2099-01-01"}}},
+    ]
+    proc = cli(server, "mcp", input="".join(json.dumps(m) + "\n" for m in msgs))
+    lines = [json.loads(l) for l in proc.stdout.splitlines()]
+    assert lines[0]["result"]["supportedVersions"][0] == MODERN
+    assert lines[1]["result"]["resultType"] == "complete"
+    assert lines[2]["error"]["code"] == -32022
 
 
 def test_stdio_mcp_reports_unreachable_daemon():

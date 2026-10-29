@@ -189,10 +189,10 @@ class Handler(BaseHTTPRequestHandler):
         except json.JSONDecodeError:
             return self._json(400, {"error": "body is not valid JSON"})
         if path == "/mcp":
-            resp = self.app.mcp.handle(body)
+            status, resp = self.app.mcp.handle(body, self.headers)
             if resp is None:
                 return self._send(202, b"", None)
-            return self._json(200, resp)
+            return self._json(status, resp)
         self._api("POST", path, body)
 
     def do_DELETE(self):

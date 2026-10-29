@@ -114,6 +114,8 @@ args = ["mcp"]
 | `renew_gpu_lease` | Heartbeat for a lease or a queued request. Also how a waiter learns it was granted. Can change ETA, TTL and purpose. |
 | `release_gpu` | Release a lease or leave the queue. |
 
+The server speaks MCP 2026-07-28 and the older handshake versions (2025-11-25 back to 2024-11-05). A request that carries its protocol version in `_meta` gets 2026-07-28, which has no `initialize` and checks the `MCP-Protocol-Version`, `Mcp-Method` and `Mcp-Name` headers against the body. Any other request gets the old protocol. Claude Code uses 2026-07-28; Codex still starts with `initialize`.
+
 The server's MCP `instructions` tell agents what to do: list, request with a name and ETA, pin with `CUDA_VISIBLE_DEVICES=<gpu_uuid>`, renew while working, release when done, and leave alone any processes they did not start.
 
 ## CLI
@@ -154,7 +156,7 @@ curl -s -X POST $B/api/leases/L-1a2b3c4d/release -H 'Content-Type: application/j
 | `GET /api/leases/<id>` | one lease or request |
 | `POST /api/leases/<id>/renew` | `{eta_minutes?, ttl_minutes?, purpose?}`. 409 once the lease has ended. |
 | `POST /api/leases/<id>/release` | `{reason?}` |
-| `POST /mcp` | MCP JSON-RPC (Streamable HTTP, JSON responses) |
+| `POST /mcp` | MCP JSON-RPC (Streamable HTTP, JSON responses; 2026-07-28 and older versions) |
 | `GET /healthz` | `{"ok": true}` |
 
 There is no login. Anyone on the tailnet can make or release leases, which is fine for one person's tailnet. Web pages are a different matter, since a browser on the tailnet could be made to send requests. Three checks stop that:

@@ -3,10 +3,16 @@
 Tool calls go through ``call(method, path, body)``, the same API the CLI
 uses, so the daemon serves them in process and the stdio server forwards
 them over HTTP.
+
+The server is dual-era. A request whose ``_meta`` names a protocol version
+is served as MCP 2026-07-28, which has no handshake. Anything else gets the
+older protocol, which starts with ``initialize``.
 """
 
 from __future__ import annotations
 
+import base64
+import binascii
 import json
 import sys
 import time
@@ -14,7 +20,17 @@ import time
 from . import __version__
 from .store import BrokerError
 
-PROTOCOL_VERSIONS = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"]
+MODERN_VERSIONS = ["2026-07-28"]
+LEGACY_VERSIONS = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"]
+SUPPORTED_VERSIONS = MODERN_VERSIONS + LEGACY_VERSIONS
+
+META_VERSION = "io.modelcontextprotocol/protocolVersion"
+META_SERVER_INFO = "io.modelcontextprotocol/serverInfo"
+SERVER_INFO = {"name": "gpu-broker", "version": __version__}
+CACHE_TTL_MS = 3_600_000  # the tool list only changes with a new release
+
+HEADER_MISMATCH = -32020
+UNSUPPORTED_VERSION = -32022
 
 INSTRUCTIONS = """\
 gpu-broker hands out exclusive leases on Ben's GPUs (RTX 5090 and RTX 5060 Ti \
@@ -48,7 +64,7 @@ TOOLS = [
         "name": "list_gpus",
         "description": "List every GPU with live utilization, memory, processes, its current "
         "lease (holder, purpose, ETA), unleased usage, and the queue.",
-        "inputSchema": {"type": "object", "properties": {}},
+        "inputSchema": {"type": "object", "additionalProperties": False},
         "annotations": {"readOnlyHint": True},
     },
     {
@@ -179,42 +195,79 @@ def describe_state(state: dict) -> str:
     return "\n".join(lines)
 
 
+class McpError(Exception):
+    def __init__(self, status: int, code: int, message: str, data=None):
+        super().__init__(message)
+        self.status, self.code, self.message, self.data = status, code, message, data
+
+
 class McpHandler:
     def __init__(self, call):
         self.call = call
 
-    def handle(self, msg) -> dict | list | None:
+    def handle(self, msg, headers=None) -> tuple[int, dict | list | None]:
+        """Answer one JSON-RPC message, or a legacy batch.
+
+        Returns the HTTP status and the response (None for a notification).
+        ``headers`` are the HTTP request headers; stdio passes None.
+        """
         if isinstance(msg, list):
-            out = [r for r in (self.handle(m) for m in msg) if r is not None]
-            return out or None
-        if not isinstance(msg, dict) or msg.get("jsonrpc") != "2.0" or "method" not in msg:
-            return _error(msg.get("id") if isinstance(msg, dict) else None, -32600, "invalid request")
+            out = [r for r in (self.handle(m, headers)[1] for m in msg) if r is not None]
+            return 200, out or None
+        if not isinstance(msg, dict) or msg.get("jsonrpc") != "2.0" or not isinstance(msg.get("method"), str):
+            return 200, _error(msg.get("id") if isinstance(msg, dict) else None, -32600, "invalid request")
         mid = msg.get("id")
         method = msg["method"]
-        params = msg.get("params") or {}
+        params = msg.get("params") if isinstance(msg.get("params"), dict) else {}
         if mid is None:  # a notification; nothing to answer
-            return None
+            return 202, None
+        meta = params.get("_meta")
+        version = meta.get(META_VERSION) if isinstance(meta, dict) else None
         try:
-            if method == "initialize":
-                asked = params.get("protocolVersion")
-                version = asked if asked in PROTOCOL_VERSIONS else PROTOCOL_VERSIONS[0]
-                result = {
-                    "protocolVersion": version,
-                    "capabilities": {"tools": {"listChanged": False}},
-                    "serverInfo": {"name": "gpu-broker", "version": __version__},
-                    "instructions": INSTRUCTIONS,
-                }
-            elif method == "ping":
-                result = {}
-            elif method == "tools/list":
-                result = {"tools": TOOLS}
-            elif method == "tools/call":
-                result = self.call_tool(params.get("name"), params.get("arguments") or {})
+            if version is None or version in LEGACY_VERSIONS:
+                result = self._legacy(method, params)
             else:
-                return _error(mid, -32601, f"method not found: {method}")
+                _check_modern(method, params, version, headers)
+                result = self._modern(method, params)
+        except McpError as e:
+            return e.status, _error(mid, e.code, e.message, e.data)
         except Exception as e:  # noqa: BLE001
-            return _error(mid, -32603, f"internal error: {e}")
-        return {"jsonrpc": "2.0", "id": mid, "result": result}
+            return 200, _error(mid, -32603, f"internal error: {e}")
+        return 200, {"jsonrpc": "2.0", "id": mid, "result": result}
+
+    def _legacy(self, method: str, params: dict) -> dict:
+        if method == "initialize":
+            asked = params.get("protocolVersion")
+            return {
+                "protocolVersion": asked if asked in LEGACY_VERSIONS else LEGACY_VERSIONS[0],
+                "capabilities": {"tools": {"listChanged": False}},
+                "serverInfo": SERVER_INFO,
+                "instructions": INSTRUCTIONS,
+            }
+        if method == "ping":
+            return {}
+        if method == "tools/list":
+            return {"tools": TOOLS}
+        if method == "tools/call":
+            return self.call_tool(params.get("name"), params.get("arguments") or {})
+        raise McpError(200, -32601, f"method not found: {method}")
+
+    def _modern(self, method: str, params: dict) -> dict:
+        if method == "server/discover":
+            result = {
+                "supportedVersions": SUPPORTED_VERSIONS,
+                "capabilities": {"tools": {}},
+                "instructions": INSTRUCTIONS,
+                "ttlMs": CACHE_TTL_MS,
+                "cacheScope": "public",
+            }
+        elif method == "tools/list":
+            result = {"tools": TOOLS, "ttlMs": CACHE_TTL_MS, "cacheScope": "public"}
+        elif method == "tools/call":
+            result = self.call_tool(params.get("name"), params.get("arguments") or {})
+        else:
+            raise McpError(404, -32601, f"method not found: {method}")
+        return {"resultType": "complete", **result, "_meta": {META_SERVER_INFO: SERVER_INFO}}
 
     def call_tool(self, name: str, args: dict) -> dict:
         try:
@@ -240,6 +293,40 @@ class McpHandler:
         return {"content": [{"type": "text", "text": f"{text}\n\n{json.dumps(data, indent=1)}"}]}
 
 
+def _check_modern(method: str, params: dict, version, headers) -> None:
+    # Over HTTP the protocol version, method and tool name are repeated in
+    # headers so proxies can route on them. They must agree with the body.
+    if headers is not None:
+        _expect_header(headers, "MCP-Protocol-Version", version)
+        _expect_header(headers, "Mcp-Method", method)
+        if method == "tools/call":
+            _expect_header(headers, "Mcp-Name", params.get("name"))
+    if version not in MODERN_VERSIONS:
+        raise McpError(400, UNSUPPORTED_VERSION, "Unsupported protocol version",
+                       {"supported": SUPPORTED_VERSIONS, "requested": version})
+
+
+def _expect_header(headers, name: str, want) -> None:
+    got = headers.get(name)
+    if got is None:
+        raise McpError(400, HEADER_MISMATCH, f"Header mismatch: {name} header is missing")
+    if name == "Mcp-Name":
+        got = _decode_header(got)
+    if got != want:
+        raise McpError(400, HEADER_MISMATCH,
+                       f"Header mismatch: {name} header value {got!r} does not match body value {want!r}")
+
+
+def _decode_header(value: str) -> str | None:
+    # Names that aren't plain ASCII arrive as =?base64?...?=
+    if not (value.startswith("=?base64?") and value.endswith("?=")) or len(value) < 11:
+        return value
+    try:
+        return base64.b64decode(value[9:-2], validate=True).decode("utf-8")
+    except (binascii.Error, UnicodeDecodeError):
+        return None
+
+
 def _lease_id(args: dict) -> str:
     lid = str(args.get("lease_id") or "").strip()
     if not lid or "/" in lid:
@@ -259,8 +346,11 @@ def _tool_error(message: str) -> dict:
     return {"content": [{"type": "text", "text": message}], "isError": True}
 
 
-def _error(mid, code: int, message: str) -> dict:
-    return {"jsonrpc": "2.0", "id": mid, "error": {"code": code, "message": message}}
+def _error(mid, code: int, message: str, data=None) -> dict:
+    err = {"code": code, "message": message}
+    if data is not None:
+        err["data"] = data
+    return {"jsonrpc": "2.0", "id": mid, "error": err}
 
 
 def serve_stdio(call, stdin=None, stdout=None) -> None:
@@ -276,7 +366,7 @@ def serve_stdio(call, stdin=None, stdout=None) -> None:
         except json.JSONDecodeError:
             resp = _error(None, -32700, "parse error")
         else:
-            resp = handler.handle(msg)
+            _, resp = handler.handle(msg)
         if resp is not None:
             stdout.write(json.dumps(resp) + "\n")
             stdout.flush()
