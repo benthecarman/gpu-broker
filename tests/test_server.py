@@ -319,3 +319,28 @@ def test_null_optional_fields_mean_not_given(server):
                                        "eta_minutes": None, "ttl_minutes": None, "min_mem_gb": None})
     assert w["state"] == "waiting"
     assert c.call("POST", f"/api/leases/{w['id']}/renew", {"eta_minutes": None, "purpose": None})["purpose"] == "y"
+
+
+def test_cli_run_sigterm_while_queued_leaves_the_queue(server):
+    import signal
+
+    c = Client(server)
+    c.call("POST", "/api/leases", {"holder": "a", "purpose": "x", "device": "small"})
+    env = dict(os.environ, PYTHONPATH=SRC, GPU_BROKER_HOLDER="sigterm-test")
+    proc = subprocess.Popen(
+        [sys.executable, "-m", "gpu_broker", "--url", server, "run", "-d", "small", "-p", "t", "--", "true"],
+        env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+    )
+    for _ in range(100):
+        if c.call("GET", "/api/state")["queue"]:
+            break
+        time.sleep(0.1)
+    else:
+        proc.kill()
+        pytest.fail("run never queued")
+    proc.send_signal(signal.SIGTERM)
+    assert proc.wait(timeout=20) != 0
+    state = c.call("GET", "/api/state")
+    assert state["queue"] == []
+    assert state["history"][0]["holder"] == "sigterm-test"
+    assert state["history"][0]["state"] == "cancelled"

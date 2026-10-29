@@ -20,6 +20,7 @@ from .mcp import clock_time, describe_lease, describe_state, serve_stdio
 from .store import BrokerError
 
 POLL_SECONDS = 5
+TRANSIENT = (502, 503)
 
 
 def default_holder() -> str:
@@ -99,6 +100,11 @@ def main(argv=None) -> None:
     if args.cmd == "mcp":
         serve_stdio(client.call)
         return
+    # Treat SIGTERM and SIGHUP (systemd stop, `timeout`, a closed terminal)
+    # like Ctrl-C, so the cleanup that cancels a queued request or releases
+    # a lease runs for them too.
+    for sig in (signal.SIGTERM, signal.SIGHUP):
+        signal.signal(sig, signal.default_int_handler)
     try:
         sys.exit(COMMANDS[args.cmd](client, args) or 0)
     except BrokerError as e:
@@ -151,7 +157,15 @@ def wait_for_grant(client, lid, timeout_min=None) -> dict:
     deadline = time.time() + timeout_min * 60 if timeout_min else None
     try:
         while True:
-            lease = client.call("POST", f"/api/leases/{lid}/renew", {})
+            try:
+                lease = client.call("POST", f"/api/leases/{lid}/renew", {})
+            except BrokerError as e:
+                if e.status not in TRANSIENT:
+                    raise
+                # A daemon restart or network blip; the TTL covers the gap.
+                print(f"gpu-broker: warning: {e.message}; retrying", file=sys.stderr)
+                time.sleep(POLL_SECONDS)
+                continue
             if lease["state"] != "waiting":
                 return lease
             if deadline and time.time() > deadline:
@@ -159,8 +173,16 @@ def wait_for_grant(client, lid, timeout_min=None) -> dict:
                 return client.call("POST", f"/api/leases/{lid}/release", {"reason": "gave up waiting"})
             time.sleep(POLL_SECONDS)
     except KeyboardInterrupt:
-        client.call("POST", f"/api/leases/{lid}/release", {"reason": "interrupted while waiting"})
+        _release_quietly(client, lid, "interrupted while waiting")
         raise SystemExit(130) from None
+
+
+def _release_quietly(client, lid, reason) -> dict | None:
+    try:
+        return client.call("POST", f"/api/leases/{lid}/release", {"reason": reason})
+    except BrokerError as e:
+        print(f"gpu-broker: warning: release of {lid} failed: {e.message}", file=sys.stderr)
+        return None
 
 
 def cmd_renew(client, args):
@@ -190,36 +212,38 @@ def cmd_run(client, args):
         "eta_minutes": args.eta,
         "ttl_minutes": args.ttl,
     }
-    lease = client.call("POST", "/api/leases", {k: v for k, v in body.items() if v is not None})
-    lid = lease["id"]
-    if lease["state"] == "waiting":
-        print(describe_lease(lease), file=sys.stderr)
-        lease = wait_for_grant(client, lid, args.timeout)
-    if lease["state"] != "active":
-        print(describe_lease(lease), file=sys.stderr)
-        return 3
-    env = dict(os.environ, GPU_BROKER_LEASE=lid)
-    if lease.get("host") == socket.gethostname() and lease.get("gpu_uuid"):
-        env["CUDA_VISIBLE_DEVICES"] = lease["gpu_uuid"]
-    else:
-        print(f"gpu-broker: warning: {lease['device']} is on {lease.get('host')}, not this host; "
-              "CUDA_VISIBLE_DEVICES not set", file=sys.stderr)
-    print(f"gpu-broker: {describe_lease(lease)}", file=sys.stderr)
-
+    lid = None
     stop = threading.Event()
-    interval = max(10.0, lease["ttl_minutes"] * 60 / 3)
-
-    def heartbeat():
-        while not stop.wait(interval):
-            try:
-                client.call("POST", f"/api/leases/{lid}/renew", {})
-            except BrokerError as e:
-                print(f"gpu-broker: warning: renewing {lid} failed: {e.message}", file=sys.stderr)
-
-    threading.Thread(target=heartbeat, daemon=True).start()
-    child = None
     try:
+        lease = client.call("POST", "/api/leases", {k: v for k, v in body.items() if v is not None})
+        lid = lease["id"]
+        if lease["state"] == "waiting":
+            print(describe_lease(lease), file=sys.stderr)
+            lease = wait_for_grant(client, lid, args.timeout)
+        if lease["state"] != "active":
+            print(describe_lease(lease), file=sys.stderr)
+            return 3
+        env = dict(os.environ, GPU_BROKER_LEASE=lid)
+        if lease.get("host") == socket.gethostname() and lease.get("gpu_uuid"):
+            env["CUDA_VISIBLE_DEVICES"] = lease["gpu_uuid"]
+        else:
+            print(f"gpu-broker: warning: {lease['device']} is on {lease.get('host')}, not this host; "
+                  "CUDA_VISIBLE_DEVICES not set", file=sys.stderr)
+        print(f"gpu-broker: {describe_lease(lease)}", file=sys.stderr)
+
+        interval = max(10.0, lease["ttl_minutes"] * 60 / 3)
+
+        def heartbeat():
+            while not stop.wait(interval):
+                try:
+                    client.call("POST", f"/api/leases/{lid}/renew", {})
+                except Exception as e:  # noqa: BLE001 - never let the heartbeat die
+                    msg = getattr(e, "message", None) or repr(e)
+                    print(f"gpu-broker: warning: renewing {lid} failed: {msg}", file=sys.stderr)
+
+        threading.Thread(target=heartbeat, daemon=True).start()
         child = subprocess.Popen(command, env=env)
+        # From here on, pass SIGTERM/SIGHUP to the child and release once it exits.
         for sig in (signal.SIGTERM, signal.SIGHUP):
             signal.signal(sig, lambda s, f: child.send_signal(s))
         while True:
@@ -227,13 +251,14 @@ def cmd_run(client, args):
                 return child.wait()
             except KeyboardInterrupt:
                 continue  # the child got the SIGINT too; wait for it to exit
+    except KeyboardInterrupt:
+        return 130
     finally:
         stop.set()
-        try:
-            done = client.call("POST", f"/api/leases/{lid}/release", {"reason": "command finished"})
-            print(f"gpu-broker: released {lid} at {clock_time(done.get('ended_at'))}", file=sys.stderr)
-        except BrokerError as e:
-            print(f"gpu-broker: warning: release of {lid} failed: {e.message}", file=sys.stderr)
+        if lid:
+            done = _release_quietly(client, lid, "command finished")
+            if done:
+                print(f"gpu-broker: released {lid} at {clock_time(done.get('ended_at'))}", file=sys.stderr)
 
 
 COMMANDS = {

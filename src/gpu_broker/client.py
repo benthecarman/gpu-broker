@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import urllib.error
@@ -57,3 +58,5 @@ class Client:
         except (urllib.error.URLError, OSError) as e:
             reason = getattr(e, "reason", e)
             raise BrokerError(503, f"cannot reach gpu-broker at {self.url}: {reason}") from None
+        except (http.client.HTTPException, ValueError) as e:
+            raise BrokerError(502, f"bad response from gpu-broker at {self.url}: {e!r}") from None
