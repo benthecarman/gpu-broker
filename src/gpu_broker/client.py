@@ -4,18 +4,19 @@ from __future__ import annotations
 
 import json
 import os
-import subprocess
 import urllib.error
 import urllib.request
 
 from . import config as config_mod
 from .store import BrokerError
 
-FALLBACK_URL = f"http://ben-ai-server:{config_mod.DEFAULT_PORT}"
+# MagicDNS name: resolves to the Tailscale address on every tailnet host.
+# (Plain "ben-ai-server" maps to 127.0.0.2 on the server itself.)
+FALLBACK_URL = f"http://ben-ai-server.tail56f8c.ts.net:{config_mod.DEFAULT_PORT}"
 
 
 def default_url(cfg_path=None) -> str:
-    """GPU_BROKER_URL, then [client] url, then this host's Tailscale address."""
+    """GPU_BROKER_URL, then [client] url, then an explicit bind address."""
     if os.environ.get("GPU_BROKER_URL"):
         return os.environ["GPU_BROKER_URL"].rstrip("/")
     try:
@@ -24,16 +25,10 @@ def default_url(cfg_path=None) -> str:
         cfg = None
     if cfg and cfg.client_url:
         return cfg.client_url.rstrip("/")
-    port = cfg.port if cfg else config_mod.DEFAULT_PORT
     if cfg and cfg.bind != "tailscale":
         addr = cfg.bind if isinstance(cfg.bind, str) else cfg.bind[0]
-        return f"http://{_host(addr)}:{port}"
-    try:
-        out = subprocess.run(["tailscale", "ip", "-4"], capture_output=True, text=True, timeout=5)
-        addr = out.stdout.split()[0] if out.stdout.split() else None
-    except (OSError, subprocess.SubprocessError):
-        addr = None
-    return f"http://{addr}:{port}" if addr else FALLBACK_URL
+        return f"http://{_host(addr)}:{cfg.port}"
+    return FALLBACK_URL
 
 
 def _host(addr: str) -> str:

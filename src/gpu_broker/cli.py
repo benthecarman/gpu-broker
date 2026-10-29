@@ -15,7 +15,7 @@ import threading
 import time
 
 from . import config as config_mod
-from .client import Client, default_url
+from .client import FALLBACK_URL, Client, default_url
 from .mcp import clock_time, describe_lease, describe_state, serve_stdio
 from .store import BrokerError
 
@@ -32,7 +32,7 @@ def default_holder() -> str:
 
 def main(argv=None) -> None:
     p = argparse.ArgumentParser(prog="gpu-broker", description=__doc__)
-    p.add_argument("--url", help="broker URL (default: $GPU_BROKER_URL, config, or this host's Tailscale IP)")
+    p.add_argument("--url", help=f"broker URL (default: $GPU_BROKER_URL, [client] url in the config, or {FALLBACK_URL})")
     p.add_argument("--config", help="config file (default: ~/.config/gpu-broker/config.toml)")
     sub = p.add_subparsers(dest="cmd", required=True)
 

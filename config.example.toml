@@ -11,8 +11,10 @@ port = 7878
 default_ttl_minutes = 30
 max_ttl_minutes = 1440
 
-# [client]
-# url = "http://ben-ai-server:7878"   # what the CLI and `gpu-broker mcp` talk to
+[client]
+# What the CLI and `gpu-broker mcp` talk to. The MagicDNS name works on every
+# tailnet host; plain "ben-ai-server" is 127.0.0.2 on the server itself.
+url = "http://ben-ai-server.tail56f8c.ts.net:7878"
 
 # Hosts without `ssh` are probed on this machine. The others are probed with
 # `ssh <ssh> sh -s` running a read-only script (nvidia-smi queries, /proc,
