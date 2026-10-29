@@ -39,7 +39,7 @@ MemAvailable: 38823384 kB
 
 CFG = parse(
     {
-        "server": {"bind": "127.0.0.1", "port": 0},
+        "server": {"bind": "127.0.0.1", "port": 0, "allowed_hosts": ["gpu-broker.example"]},
         "hosts": [{"name": HOST}],
         "devices": [
             {"id": "big", "host": HOST, "uuid": "GPU-aaa", "memory_gb": 32},
@@ -147,6 +147,15 @@ def test_cross_origin_and_non_json_posts_are_refused(server):
     status, _ = raw(server, "POST", "/api/leases", body,
                     {"Content-Type": "application/json", "Origin": f"http://{host}", "Host": host})
     assert status == 200
+    # Behind Tailscale serve: the page is the service name, the Host may be 127.0.0.1.
+    status, _ = raw(server, "POST", "/api/leases", body,
+                    {"Content-Type": "application/json", "Origin": "https://gpu-broker.example", "Host": host})
+    assert status == 200
+    status, _ = raw(server, "GET", "/api/state", None, {"Host": "gpu-broker.example"})
+    assert status == 200
+    status, _ = raw(server, "POST", "/api/leases", body,
+                    {"Content-Type": "application/json", "Origin": "null"})
+    assert status == 403
 
 
 def mcp_post(url, msg):

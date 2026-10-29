@@ -230,10 +230,13 @@ class Handler(BaseHTTPRequestHandler):
     def _same_origin(self) -> bool:
         # Browsers send Origin on cross-site POSTs. Refusing those stops a web
         # page Ben visits from making or releasing leases behind his back.
+        # Compare against the allowlist rather than Host: behind Tailscale
+        # serve the page's origin is the service name, not 127.0.0.1.
         origin = self.headers.get("Origin")
         if not origin:
             return True
-        return urlsplit(origin).netloc == self.headers.get("Host")
+        name = urlsplit(origin).hostname or ""
+        return name.lower().rstrip(".") in self.app.allowed_hosts
 
     def _json(self, status, obj, extra=None):
         self._send(status, json.dumps(obj).encode(), "application/json", extra)

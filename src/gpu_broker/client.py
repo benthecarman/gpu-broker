@@ -11,9 +11,9 @@ import urllib.request
 from . import config as config_mod
 from .store import BrokerError
 
-# MagicDNS name: resolves to the Tailscale address on every tailnet host.
-# (Plain "ben-ai-server" maps to 127.0.0.2 on the server itself.)
-FALLBACK_URL = f"http://ben-ai-server.tail56f8c.ts.net:{config_mod.DEFAULT_PORT}"
+# The svc:gpu-broker Tailscale Service. It works from every tailnet host,
+# including ben-ai-server itself.
+FALLBACK_URL = "https://gpu-broker.tail56f8c.ts.net"
 
 
 def default_url(cfg_path=None) -> str:
