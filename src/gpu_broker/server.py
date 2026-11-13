@@ -22,6 +22,7 @@ from .store import GRANT_SLACK_S, BrokerError, Store
 log = logging.getLogger(__name__)
 
 DASHBOARD = Path(__file__).with_name("dashboard.html")
+FAVICON = Path(__file__).with_name("favicon.ico").read_bytes()
 MAX_BODY = 64 * 1024
 _LEASE_PATH = re.compile(r"^/api/leases/(L-[0-9a-f]+)(?:/(renew|release))?$")
 REQUEST_FIELDS = ("holder", "purpose", "device", "min_mem_gb", "eta_minutes", "ttl_minutes", "queue",
@@ -171,6 +172,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._reject(421, "unknown Host header")
         if path in ("/", "/index.html"):
             return self._send(200, DASHBOARD.read_bytes(), "text/html; charset=utf-8")
+        if path == "/favicon.ico":
+            return self._send(200, FAVICON, "image/x-icon", cache="public, max-age=86400")
         if path == "/healthz":
             return self._json(200, {"ok": True})
         if path == "/mcp":
@@ -252,12 +255,12 @@ class Handler(BaseHTTPRequestHandler):
     def _json(self, status, obj, extra=None):
         self._send(status, json.dumps(obj).encode(), "application/json", extra)
 
-    def _send(self, status, data: bytes, ctype, extra=None):
+    def _send(self, status, data: bytes, ctype, extra=None, cache="no-store"):
         self.send_response(status)
         if ctype:
             self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(data)))
-        self.send_header("Cache-Control", "no-store")
+        self.send_header("Cache-Control", cache)
         for k, v in (extra or {}).items():
             self.send_header(k, v)
         self.end_headers()

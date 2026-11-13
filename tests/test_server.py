@@ -87,6 +87,8 @@ def test_dashboard_and_health(server):
     assert status == 200 and b"GPU broker" in body
     status, body = raw(server, "GET", "/healthz")
     assert json.loads(body) == {"ok": True}
+    status, body = raw(server, "GET", "/favicon.ico")
+    assert status == 200 and body.startswith(b"\x00\x00\x01\x00")
 
 
 def test_state_reports_unleased_usage(server):
