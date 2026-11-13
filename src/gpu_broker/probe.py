@@ -401,6 +401,14 @@ class Monitor:
                 online=d["online"],
                 order=d["order"],
                 uuid=d["uuid"],
+                used_gb=d["mem_used_mb"] / 1024 if d["online"] and d["mem_used_mb"] is not None else None,
+                procs=tuple(
+                    (
+                        d["last_seen"] - p["elapsed_s"] if d["last_seen"] and p["elapsed_s"] is not None else None,
+                        (p["mem_mb"] or 0) / 1024,
+                    )
+                    for p in d["processes"]
+                ),
             )
             for d in self.devices()
         ]

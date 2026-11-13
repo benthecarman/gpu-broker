@@ -36,13 +36,23 @@ The DGX Spark's GB10 shares memory with the OS, and `nvidia-smi` reports its mem
 
 A request and the lease it becomes share one id (`L-1a2b3c4d`). Its state moves from `waiting` to `active`, and then to `released` or `expired`. A waiting request that leaves the queue ends as `cancelled` or `expired`.
 
-- A lease is exclusive. One holder per device.
+- A lease is exclusive: it gets the device to itself. Sharing is opt-in (see below).
 - A request names a device id (`rtx5090`), a tag (`spark`, `local`), a host name (`ben-ai-server`), a comma-separated list of these, or `any`. It can also ask for `min_mem_gb` of total memory.
 - The queue is first come, first served. A request's `queue_position` counts only the earlier requests that want one of the same devices. A later request can still take a device that no earlier waiter can use. When several devices fit, the smallest one wins, so a 16 GB job doesn't take the 120 GB Spark while the 5060 Ti is free.
 - Every waiting request and every lease has a TTL (30 minutes by default, 24 hours at most). Renewing resets it. If the holder stops renewing, the lease expires and the next waiter gets the device. This is how a dead agent loses its GPU.
 - The ETA is the holder's own estimate. Nothing enforces it. Past the ETA the dashboard shows "Past ETA".
 - Offline devices are not handed out.
 - After a daemon restart every live lease gets at least 5 more minutes, because nobody could renew while the daemon was down.
+
+#### Shared leases
+
+A small job (tests, embeddings, a small model) doesn't need a whole GPU. It can opt in to a shared lease with `shared: true` and `mem_gb`, the most memory it will use. Without `shared: true` a lease is exclusive, and `mem_gb` alone is an error. Several shared leases fit on one device, but never next to an exclusive one.
+
+- A shared lease fits if its `mem_gb` is no more than the device's memory, minus 2 GB headroom (`[leases] shared_headroom_gb`), minus what is already in use or reserved. "In use" comes from nvidia-smi: processes that started before the first lease, plus memory no process accounts for (the driver, the OS on a Spark, ignored processes). For the holders' own jobs, the broker counts their reservations or their actual use, whichever is larger. A job that hasn't allocated its memory yet still has its space kept, and a job that uses more than it asked for still counts in full.
+- Nothing enforces `mem_gb`. Each granted shared lease carries `mem_fraction`, the value for vLLM's `--gpu-memory-utilization` or PyTorch's `torch.cuda.set_per_process_memory_fraction`. If the jobs started since the first shared lease use more than the leases asked for, the dashboard shows a warning.
+- Shared leases go onto a device that is already shared before an idle one, keeping idle devices free for exclusive leases. After that, the tightest fit wins.
+- A later request can't add a lease to a device an earlier request is waiting for. Without this rule, a stream of small shared leases could keep a waiting exclusive request off a device forever. A device with no lease on it is an exception: what keeps the earlier request off it is unleased use, not a lease.
+- The jobs on a shared GPU split its compute. Don't use a shared lease for benchmarks.
 
 A lease is an agreement between agents. The broker never stops a process. If a device has processes that hold no lease, the dashboard marks it "Unleased use". If a holder's device already had processes running before the lease began (the vLLM `local-model` service on the 5090, for example), the dashboard and the lease response both list them.
 
@@ -112,7 +122,7 @@ args = ["mcp"]
 | Tool | What it does |
 |---|---|
 | `list_gpus` | Every device with status, utilization, memory, processes, lease and queue. |
-| `request_gpu` | `holder`, `purpose`, optional `device`, `min_mem_gb`, `eta_minutes`, `ttl_minutes`, `queue`. Returns an active lease (with `gpu_uuid` to pin) or a queue position. |
+| `request_gpu` | `holder`, `purpose`, optional `device`, `min_mem_gb`, `shared` and `mem_gb` (for a shared lease), `eta_minutes`, `ttl_minutes`, `queue`. Returns an active lease (with `gpu_uuid` to pin, and `mem_fraction` if shared) or a queue position. |
 | `renew_gpu_lease` | Heartbeat for a lease or a queued request. Also how a waiter learns it was granted. Can change ETA, TTL and purpose. |
 | `release_gpu` | Release a lease or leave the queue. |
 
@@ -134,6 +144,10 @@ gpu-broker release L-1a2b3c4d
 # Lease a GPU on this host, run the command pinned to it, renew in the
 # background, and release when the command exits (even on failure or Ctrl-C).
 gpu-broker run -m 12 -p "embeddings" --eta 20 -- python embed.py
+
+# Share a GPU with other small jobs, using at most 4 GB. The command gets
+# GPU_BROKER_MEM_GB and GPU_BROKER_MEM_FRACTION to cap itself with.
+gpu-broker run -s 4 -p "unit tests" --eta 10 -- pytest
 ```
 
 `--holder` defaults to `$GPU_BROKER_HOLDER`, or `user@host` plus the Paseo agent id when there is one.
@@ -152,9 +166,9 @@ curl -s -X POST $B/api/leases/L-1a2b3c4d/release -H 'Content-Type: application/j
 
 | Method and path | Body / result |
 |---|---|
-| `GET /api/state` | devices (with live data, lease, `status`), queue, recent history |
+| `GET /api/state` | devices (with live data, `leases`, `status`, `shared_room_gb`), queue, recent history |
 | `GET /api/devices` | just the devices |
-| `POST /api/leases` | `{holder, purpose, device?, min_mem_gb?, eta_minutes?, ttl_minutes?, queue?}`. 409 if `queue` is false and nothing is free. |
+| `POST /api/leases` | `{holder, purpose, device?, min_mem_gb?, mem_gb?, shared?, eta_minutes?, ttl_minutes?, queue?}`. `shared: true` with `mem_gb` asks for a shared lease. 409 if `queue` is false and nothing is free. |
 | `GET /api/leases/<id>` | one lease or request |
 | `POST /api/leases/<id>/renew` | `{eta_minutes?, ttl_minutes?, purpose?}`. 409 once the lease has ended. |
 | `POST /api/leases/<id>/release` | `{reason?}` |

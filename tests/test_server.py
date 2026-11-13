@@ -441,3 +441,37 @@ def test_cli_run_sigterm_while_queued_leaves_the_queue(server):
     assert state["queue"] == []
     assert state["history"][0]["holder"] == "sigterm-test"
     assert state["history"][0]["state"] == "cancelled"
+
+
+def test_shared_leases_over_http_and_mcp(server):
+    c = Client(server)
+    a = c.call("POST", "/api/leases", {"holder": "a", "purpose": "tests", "device": "small", "shared": True, "mem_gb": 4})
+    assert a["state"] == "active" and a["shared"] is True
+    _, resp = mcp_post(server, {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
+        "name": "request_gpu",
+        "arguments": {"holder": "b", "purpose": "embeddings", "device": "small", "mem_gb": 4, "shared": True}}})
+    text = resp["result"]["content"][0]["text"]
+    assert "ACTIVE on small" in text and "SHARED" in text and "--gpu-memory-utilization 0.25" in text
+    state = c.call("GET", "/api/state")
+    small = next(d for d in state["devices"] if d["id"] == "small")
+    assert small["status"] == "shared"
+    assert [l["holder"] for l in small["leases"]] == ["a", "b"]
+    # 16 - 2 headroom - 0.27 in use - 8 reserved.
+    assert small["shared_room_gb"] == pytest.approx(5.7, abs=0.1)
+    # vLLM holds 30 GB of the 32 GB card, so a shared lease must wait,
+    # while an exclusive one still gets it.
+    big = c.call("POST", "/api/leases", {"holder": "c", "purpose": "p", "device": "big", "shared": True, "mem_gb": 4})
+    assert big["state"] == "waiting"
+    _, resp = mcp_post(server, {"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+                                "params": {"name": "list_gpus", "arguments": {}}})
+    text = resp["result"]["content"][0]["text"]
+    assert "SHARED by a (tests, 4 GB); b (embeddings, 4 GB)" in text
+    assert "(shared, 4 GB)" in text
+
+
+def test_cli_run_shared_sets_memory_budget(server):
+    code = "import os; print('MEM=' + os.environ['GPU_BROKER_MEM_GB'], 'FRAC=' + os.environ['GPU_BROKER_MEM_FRACTION'])"
+    p = cli(server, "run", "-d", "small", "-s", "4", "-p", "shared run", "--", sys.executable, "-c", code)
+    assert p.returncode == 0, p.stderr
+    assert "MEM=4 FRAC=0.25" in p.stdout
+    assert "SHARED" in p.stderr

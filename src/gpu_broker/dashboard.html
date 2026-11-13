@@ -43,6 +43,7 @@
            font-size: 12px; font-weight: 600; white-space: nowrap; color: #fff; }
   .badge.free { background: var(--good); }
   .badge.leased { background: var(--accent); }
+  .badge.shared { background: transparent; color: var(--accent); box-shadow: inset 0 0 0 1.5px var(--accent); }
   .badge.unleased { background: var(--warning); color: #0b0b0b; }
   .badge.offline { background: var(--critical); }
   .badge.overdue { background: var(--serious); color: #0b0b0b; }
@@ -80,6 +81,7 @@
   <div class="legend">
     <span><span class="badge free">✓ Free</span> no lease, nothing running</span>
     <span><span class="badge leased">● Leased</span> an agent holds it</span>
+    <span><span class="badge shared">◐ Shared</span> agents share it, each with a memory budget</span>
     <span><span class="badge unleased">⚠ Unleased use</span> processes with no lease</span>
     <span><span class="badge offline">✕ Offline</span> host or GPU not responding</span>
   </div>
@@ -134,13 +136,14 @@ function meter(label, value, pct) {
 }
 
 const BADGE = {
-  free: ["✓", "Free"], leased: ["●", "Leased"], unleased: ["⚠", "Unleased use"], offline: ["✕", "Offline"],
+  free: ["✓", "Free"], leased: ["●", "Leased"], shared: ["◐", "Shared"], unleased: ["⚠", "Unleased use"],
+  offline: ["✕", "Offline"],
 };
 
 function deviceCard(d, now) {
   const [icon, text] = BADGE[d.status] || ["?", d.status];
   const badges = [h("span", { class: "badge " + d.status }, icon + " " + text)];
-  if (d.lease && d.lease.overdue) badges.push(h("span", { class: "badge overdue" }, "⏱ Past ETA"));
+  if (d.leases.some((l) => l.overdue)) badges.push(h("span", { class: "badge overdue" }, "⏱ Past ETA"));
   const head = h("div", { class: "row" },
     h("div", {}, h("div", { class: "name" }, d.name), h("div", { class: "meta" },
       (d.id === d.host ? d.id : `${d.id} · ${d.host}`) + ` · ${d.memory_gb} GB` + (d.unified_memory ? " unified" : ""))),
@@ -161,16 +164,25 @@ function deviceCard(d, now) {
       `${gb(d.mem_used_mb)} / ${gb(d.mem_total_mb)} GB`, memPct));
   }
 
-  if (d.lease) {
-    const l = d.lease;
+  for (const l of d.leases) {
     const eta = l.eta ? `${clock(l.eta)} (${l.eta > now ? "in " + dur(l.eta - now) : dur(now - l.eta) + " ago"})` : "not given";
     parts.push(h("dl", { class: "lease" },
       h("dt", {}, "Holder"), h("dd", {}, l.holder),
       h("dt", {}, "Purpose"), h("dd", {}, l.purpose),
+      ...(l.shared ? [h("dt", {}, "Memory"), h("dd", {}, `up to ${l.mem_gb} GB (shared lease)`)] : []),
       h("dt", {}, "Since"), h("dd", {}, `${dayClock(l.granted_at)} (${dur(now - l.granted_at)})`),
       h("dt", {}, "ETA"), h("dd", {}, eta),
       h("dt", {}, "Heartbeat"), h("dd", {}, `expires in ${dur(l.expires_at - now)} unless renewed`),
       h("dt", {}, "Lease"), h("dd", {}, l.id)));
+  }
+  if (d.shared_room_gb != null && d.status !== "offline") {
+    parts.push(h("div", { class: "meta" }, d.shared_room_gb >= 1
+      ? `Room for ${d.shared_room_gb} GB of shared leases`
+      : "No room left for shared leases"));
+  }
+  if (d.over_reserved_gb) {
+    parts.push(h("div", { class: "warn-line" },
+      `⚠ Jobs started since the first shared lease use ${d.over_reserved_gb} GB more than the shared leases asked for.`));
   }
   if (d.unleased) {
     parts.push(h("div", { class: "warn-line" }, "⚠ Processes are using this GPU without a lease."));
@@ -178,7 +190,8 @@ function deviceCard(d, now) {
   const before = d.processes.filter((p) => p.before_lease).length;
   if (before) {
     parts.push(h("div", { class: "warn-line" },
-      `⚠ ${before} process${before > 1 ? "es" : ""} started before this lease, so not the holder's.`));
+      `⚠ ${before} process${before > 1 ? "es" : ""} started before ` +
+      (d.leases.length > 1 ? "these leases, so not the holders'." : "this lease, so not the holder's.")));
   }
   if (d.waiting) {
     parts.push(h("div", { class: "meta" }, `${d.waiting} queued request${d.waiting > 1 ? "s" : ""} can use this device`));
@@ -189,7 +202,7 @@ function deviceCard(d, now) {
       h("thead", {}, h("tr", {}, h("th", {}, "Process"), h("th", {}, "User"), h("th", {}, "Memory"), h("th", {}, "Running"))),
       h("tbody", {}, d.processes.map((p) => h("tr", { title: p.cmd || p.name },
         h("td", {}, p.label, h("div", { class: "cmd" }, `pid ${p.pid} · ${p.name}` + (p.cwd ? ` · ${p.cwd}` : "") +
-          (p.before_lease ? " · started before the lease" : ""))),
+          (p.before_lease ? (d.leases.length > 1 ? " · started before these leases" : " · started before the lease") : ""))),
         h("td", {}, p.user || "?"),
         h("td", { class: "num" }, p.mem_mb == null ? "?" : gb(p.mem_mb) + " GB"),
         h("td", { class: "num" }, p.elapsed_s == null ? "?" : dur(p.elapsed_s)))))));
@@ -206,7 +219,8 @@ function queueTable(queue, now) {
     h("tbody", {}, queue.map((q, i) => h("tr", {},
       h("td", { class: "num" }, i + 1),
       h("td", {}, q.holder),
-      h("td", {}, q.device_selector + (q.min_mem_gb ? ` · ≥ ${q.min_mem_gb} GB` : "")),
+      h("td", {}, q.device_selector + (q.min_mem_gb ? ` · ≥ ${q.min_mem_gb} GB` : "") +
+        (q.shared ? ` · shared, ${q.mem_gb} GB` : "")),
       h("td", {}, q.purpose),
       h("td", { class: "num" }, `since ${clock(q.created_at)} (${dur(now - q.created_at)})`),
       h("td", { class: "num" }, q.eta_minutes_requested ? dur(q.eta_minutes_requested * 60) : "—"),
@@ -238,6 +252,7 @@ async function refresh() {
     $("history").replaceChildren(historyTable(s.history));
     const count = (st) => s.devices.filter((d) => d.status === st).length;
     const bits = [`${count("free")} free`, `${count("leased")} leased`];
+    if (count("shared")) bits.push(`${count("shared")} shared`);
     if (count("unleased")) bits.push(`${count("unleased")} with unleased use`);
     if (count("offline")) bits.push(`${count("offline")} offline`);
     bits.push(`${s.queue.length} queued`);

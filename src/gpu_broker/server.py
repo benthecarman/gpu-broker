@@ -17,14 +17,15 @@ from urllib.parse import urlsplit
 from .config import Config
 from .mcp import McpHandler
 from .probe import Monitor
-from .store import BrokerError, Store
+from .store import GRANT_SLACK_S, BrokerError, Store
 
 log = logging.getLogger(__name__)
 
 DASHBOARD = Path(__file__).with_name("dashboard.html")
 MAX_BODY = 64 * 1024
 _LEASE_PATH = re.compile(r"^/api/leases/(L-[0-9a-f]+)(?:/(renew|release))?$")
-REQUEST_FIELDS = ("holder", "purpose", "device", "min_mem_gb", "eta_minutes", "ttl_minutes", "queue")
+REQUEST_FIELDS = ("holder", "purpose", "device", "min_mem_gb", "eta_minutes", "ttl_minutes", "queue",
+                  "shared", "mem_gb")
 RENEW_FIELDS = ("eta_minutes", "ttl_minutes", "purpose")
 
 
@@ -62,23 +63,32 @@ class App:
         devices = self.monitor.devices()
         self.sync()
         snap = self.store.snapshot()
-        by_device = {l["device"]: l for l in snap["active"]}
+        loads = self.store.device_loads()
+        by_device: dict[str, list] = {}
+        for l in snap["active"]:
+            by_device.setdefault(l["device"], []).append(l)
         infos = {d.id: d for d in self.store.devices.values()}
         for d in devices:
-            lease = by_device.get(d["id"])
-            d["lease"] = lease
-            d["unleased"] = bool(d["processes"]) and lease is None
+            leases = by_device.get(d["id"], [])
+            d["leases"] = leases
+            # The exclusive lease, or the first shared one.
+            d["lease"] = leases[0] if leases else None
+            d["unleased"] = bool(d["processes"]) and not leases
+            d.update(loads.get(d["id"], {}))
+            first_grant = min((l["granted_at"] for l in leases), default=None)
             for p in d["processes"]:
-                # Something already running when the lease was granted is
-                # not the holder's, e.g. a vLLM service still holding memory.
+                # Something already running when the first lease was granted
+                # is not a holder's, e.g. a vLLM service still holding memory.
                 started = d["last_seen"] - p["elapsed_s"] if d["last_seen"] and p["elapsed_s"] is not None else None
-                p["before_lease"] = bool(lease and started is not None and started < lease["granted_at"] - 30)
+                p["before_lease"] = bool(
+                    first_grant and started is not None and started < first_grant - GRANT_SLACK_S
+                )
             info = infos.get(d["id"])
             d["waiting"] = sum(
                 1 for q in snap["queue"] if info and info.matches(q["device_selector"], q["min_mem_gb"])
             )
-            if lease:
-                d["status"] = "leased"
+            if leases:
+                d["status"] = "shared" if all(l["shared"] for l in leases) else "leased"
             elif not d["online"]:
                 d["status"] = "offline"
             elif d["unleased"]:
@@ -108,8 +118,9 @@ class App:
             if method == "POST":
                 self.sync()
                 args = _fields(body, REQUEST_FIELDS)
-                if "queue" in args:
-                    args["queue"] = _bool(args["queue"])
+                for flag in ("queue", "shared"):
+                    if flag in args:
+                        args[flag] = _bool(args[flag])
                 return self._with_processes(self.store.request(**args))
         m = _LEASE_PATH.match(path)
         if m:
@@ -314,6 +325,7 @@ def serve(cfg: Config) -> None:
         str(Path(cfg.state_dir) / "broker.db"),
         default_ttl_s=cfg.default_ttl_minutes * 60,
         max_ttl_s=cfg.max_ttl_minutes * 60,
+        headroom_gb=cfg.shared_headroom_gb,
     )
     monitor = Monitor(cfg)
     app = App(cfg, store, monitor)

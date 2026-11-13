@@ -18,6 +18,8 @@ allowed_hosts = ["gpu-broker.tail56f8c.ts.net"]
 [leases]
 default_ttl_minutes = 30
 max_ttl_minutes = 1440
+# Memory kept free on a device that shared leases are packed onto.
+shared_headroom_gb = 2
 
 # [client]
 # What the CLI and `gpu-broker mcp` talk to, if not the default,

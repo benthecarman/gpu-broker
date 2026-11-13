@@ -249,3 +249,144 @@ def test_queue_position_counts_only_competing_waiters(store, clock):
     assert spark_waiter["queue_position"] == 1
     assert gpu_waiter["queue_position"] == 1
     assert any_waiter["queue_position"] == 3
+
+
+# -- shared leases ---------------------------------------------------------
+
+
+def live(used=None, procs=(), **online):
+    """devices() with live memory: used GB per device id, procs per device id."""
+    devs = devices(**online)
+    for d in devs:
+        d.used_gb = (used or {}).get(d.id, 0.5)
+        d.procs = tuple(dict(procs).get(d.id, ()))
+    return devs
+
+
+@pytest.fixture
+def shared_store(tmp_path, clock):
+    s = Store(str(tmp_path / "b.db"), clock=clock, default_ttl_s=600, max_ttl_s=3600, headroom_gb=2)
+    s.set_devices(live())
+    return s
+
+
+def test_shared_leases_fill_a_device_and_queue_the_rest(shared_store, clock):
+    s = shared_store
+    a = s.request("a", "x", device="rtx5090", shared=True, mem_gb=12)
+    b = s.request("b", "x", device="rtx5090", shared=True, mem_gb=12)
+    assert a["state"] == b["state"] == "active" and a["shared"] and b["device"] == "rtx5090"
+    assert a["mem_fraction"] == 0.375
+    # 32 - 2 headroom - 0.5 in use - 24 reserved leaves 5.5.
+    assert s.device_loads()["rtx5090"]["shared_room_gb"] == 5.5
+    c = s.request("c", "x", device="rtx5090", shared=True, mem_gb=6)
+    assert c["state"] == "waiting"
+    clock.t += 1
+    s.release(a["id"])
+    assert s.get(c["id"])["state"] == "active"
+
+
+def test_shared_and_exclusive_leases_do_not_mix(shared_store):
+    s = shared_store
+    ex = s.request("a", "x", device="rtx5090")
+    assert s.request("b", "x", device="rtx5090", shared=True, mem_gb=2)["state"] == "waiting"
+    s.release(ex["id"])
+    s.request("c", "x", device="rtx5060ti", shared=True, mem_gb=2)
+    assert s.request("d", "x", device="rtx5060ti")["state"] == "waiting"
+
+
+def test_shared_lease_packs_onto_a_shared_device(shared_store):
+    s = shared_store
+    first = s.request("a", "x", device="local", shared=True, mem_gb=4)
+    assert first["device"] == "rtx5060ti"  # tightest fit
+    second = s.request("b", "x", device="local", shared=True, mem_gb=4)
+    assert second["device"] == "rtx5060ti"  # not the idle 5090
+    # Doesn't fit next to them; the idle 5090 has room.
+    assert s.request("c", "x", device="local", shared=True, mem_gb=8)["device"] == "rtx5090"
+
+
+def test_sharing_is_opt_in_and_validated(shared_store):
+    s = shared_store
+    assert s.request("a", "x", device="rtx5090", shared=True, mem_gb=1)["shared"] is True
+    assert s.request("b", "x", device="rtx5060ti")["shared"] is False
+    with pytest.raises(BrokerError) as e:
+        s.request("c", "x", device="any", mem_gb=2)
+    assert e.value.status == 400 and "shared=true" in e.value.message
+    for kwargs in ({"shared": True}, {"shared": False, "mem_gb": 2}, {"shared": True, "mem_gb": 0},
+                   {"shared": True, "mem_gb": 119, "device": "rtx5090"}):
+        with pytest.raises(BrokerError) as e:
+            s.request("c", "x", **{"device": "any", **kwargs})
+        assert e.value.status == 400, kwargs
+
+
+def test_exclusive_waiter_is_not_overtaken_by_later_shared_leases(shared_store, clock):
+    s = shared_store
+    small = s.request("a", "x", device="rtx5090", shared=True, mem_gb=2)
+    clock.t += 1
+    big = s.request("b", "x", device="rtx5090")
+    assert big["state"] == "waiting"
+    clock.t += 1
+    late = s.request("c", "x", device="rtx5090", shared=True, mem_gb=2)
+    assert late["state"] == "waiting" and late["queue_position"] == 2
+    # Somewhere else is still fine.
+    assert s.request("d", "x", device="rtx5060ti", shared=True, mem_gb=2)["state"] == "active"
+    s.release(small["id"])
+    assert s.get(big["id"])["state"] == "active"
+    assert s.get(late["id"])["state"] == "waiting"
+
+
+def test_unleased_memory_leaves_less_room(shared_store, clock):
+    s = shared_store
+    # A vLLM service holds 26 GB of the 5090, and the driver 0.5 GB more.
+    s.set_devices(live(used={"rtx5090": 26.5}, procs={"rtx5090": [(clock.t - 3600, 26.0)]}))
+    assert s.device_loads()["rtx5090"]["shared_room_gb"] == 3.5
+    big = s.request("a", "x", device="rtx5090", shared=True, mem_gb=8)
+    assert big["state"] == "waiting"
+    # The device has no lease, so that waiter doesn't hold it back from an
+    # exclusive request: the lease is a promise, as before.
+    assert s.request("b", "x", device="rtx5090")["state"] == "active"
+
+
+def test_holders_memory_counts_once(shared_store, clock):
+    s = shared_store
+    a = s.request("a", "x", device="rtx5090", shared=True, mem_gb=10)
+    clock.t += 60
+    # The holder's job started after the grant and uses 6 of its 10 GB.
+    s.set_devices(live(used={"rtx5090": 6.5}, procs={"rtx5090": [(clock.t - 30, 6.0)]}))
+    load = s.device_loads()["rtx5090"]
+    assert load["shared_room_gb"] == 32 - 2 - 0.5 - 10
+    assert load["over_reserved_gb"] is None
+    # Now it uses 14 GB, more than it asked for.
+    s.set_devices(live(used={"rtx5090": 14.5}, procs={"rtx5090": [(clock.t - 30, 14.0)]}))
+    load = s.device_loads()["rtx5090"]
+    assert load["shared_room_gb"] == 32 - 2 - 0.5 - 14
+    assert load["over_reserved_gb"] == 4
+    s.release(a["id"])
+
+
+def test_no_live_memory_means_no_shared_grant(shared_store):
+    s = shared_store
+    devs = live()
+    devs[0].used_gb = None
+    s.set_devices(devs)
+    assert s.request("a", "x", device="rtx5090", shared=True, mem_gb=2)["state"] == "waiting"
+
+
+def test_old_database_gets_the_new_columns(tmp_path, clock):
+    import sqlite3
+
+    path = str(tmp_path / "old.db")
+    db = sqlite3.connect(path)
+    db.executescript(
+        "CREATE TABLE leases (id TEXT PRIMARY KEY, holder TEXT NOT NULL, purpose TEXT NOT NULL,"
+        " selector TEXT NOT NULL, min_mem_gb REAL NOT NULL DEFAULT 0, duration_s REAL, ttl_s REAL NOT NULL,"
+        " state TEXT NOT NULL, device TEXT, created_at REAL NOT NULL, granted_at REAL, eta REAL,"
+        " expires_at REAL NOT NULL, ended_at REAL, end_reason TEXT);"
+        f"INSERT INTO leases VALUES ('L-00000001','a','x','rtx5090',0,NULL,600,'active','rtx5090',"
+        f"{clock.t},{clock.t},NULL,{clock.t + 600},NULL,NULL);"
+    )
+    db.commit()
+    db.close()
+    s = Store(path, clock=clock)
+    s.set_devices(live())
+    assert s.get("L-00000001")["shared"] is False
+    assert s.request("b", "x", device="rtx5090", shared=True, mem_gb=2)["state"] == "waiting"

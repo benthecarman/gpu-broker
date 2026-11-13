@@ -42,6 +42,14 @@ device is free you are queued; call renew_gpu_lease with the id to keep your \
 place and to see if it was granted. Once granted, pin your job to the device \
 with CUDA_VISIBLE_DEVICES=<gpu_uuid> on its host.
 
+A lease is exclusive by default. For a small job (tests, embeddings, a small \
+model) you may ask for a shared lease instead: pass shared=true and mem_gb, \
+the most memory the job will use. Several shared leases fit on one GPU. Keep your job under mem_gb \
+(the lease gives a mem_fraction for vLLM's --gpu-memory-utilization or \
+torch.cuda.set_per_process_memory_fraction), since nothing stops one job from \
+crowding out another. Don't use a shared lease for benchmarks or timing: the \
+jobs on a GPU share its compute.
+
 Leases and queue places expire when not renewed within their TTL (30 minutes \
 by default), so renew while you work, and call release_gpu as soon as you are \
 done. A lease is a promise between agents: the broker does not stop processes. \
@@ -85,6 +93,15 @@ TOOLS = [
                 "min_mem_gb": {
                     "type": "number",
                     "description": "Only devices with at least this much total memory.",
+                },
+                "shared": {
+                    "type": "boolean",
+                    "description": "Share the GPU with other jobs instead of taking all of it (default "
+                    "false). Needs mem_gb. Not for benchmarks: shared jobs split the GPU's compute.",
+                },
+                "mem_gb": {
+                    "type": "number",
+                    "description": "With shared=true: the most GPU memory your job will use, in GB.",
                 },
                 "eta_minutes": _ETA,
                 "ttl_minutes": _TTL,
@@ -151,9 +168,20 @@ def describe_lease(lease: dict) -> str:
                 for p in procs
             )
             running = f" Already running on it: {items}. These may not be yours."
+        share = ""
+        if lease.get("shared"):
+            frac = lease.get("mem_fraction")
+            caps = (
+                f" (vLLM: --gpu-memory-utilization {frac:g}; PyTorch: "
+                f"torch.cuda.set_per_process_memory_fraction({frac:g}))" if frac else ""
+            )
+            share = (
+                f" It is SHARED: other jobs may run on this GPU. Keep yours under "
+                f"{lease['mem_gb']:g} GB{caps}."
+            )
         return (
             f"Lease {lid} is ACTIVE on {lease['device']}{eta}. Renew before "
-            f"{clock_time(lease['expires_at'])} (TTL {lease['ttl_minutes']:g} min).{pin}{running}"
+            f"{clock_time(lease['expires_at'])} (TTL {lease['ttl_minutes']:g} min).{pin}{share}{running}"
         )
     if lease["state"] == "waiting":
         return (
@@ -175,12 +203,24 @@ def describe_state(state: dict) -> str:
         head = f"- {d['id']} ({d['name']}, {d['memory_gb']:g} GB, host {d['host']})"
         if d["status"] == "offline":
             body = f"OFFLINE ({d.get('error') or 'no data'})"
+        elif d.get("leases") and d["status"] == "shared":
+            holders = "; ".join(
+                f"{l['holder']} ({l['purpose']}, {l['mem_gb']:g} GB"
+                + (f", ETA {clock_time(l['eta'])}" if l.get("eta") else "") + ")"
+                for l in d["leases"]
+            )
+            room = d.get("shared_room_gb")
+            body = f"SHARED by {holders}" + (f"; room for {room:g} GB more" if room is not None else "")
+            if d.get("over_reserved_gb"):
+                body += f"; WARNING: {d['over_reserved_gb']:g} GB more in use than the shared leases asked for"
         elif d["lease"]:
             l = d["lease"]
             eta = f" ETA {clock_time(l['eta'])}" if l.get("eta") else ""
             body = f"LEASED by {l['holder']} ({l['purpose']}){eta}"
         else:
             body = "FREE" + (" but has UNLEASED processes" if d["unleased"] else "")
+            if d.get("shared_room_gb") is not None:
+                body += f"; room for a {d['shared_room_gb']:g} GB shared lease"
         lines.append(f"{head}: {body}{util}{mem}; processes: {procs}")
     if state["queue"]:
         lines.append("Queue:")
@@ -188,6 +228,7 @@ def describe_state(state: dict) -> str:
             lines.append(
                 f"  {q['queue_position']}. {q['holder']} wants {q['device_selector']}"
                 + (f" (>= {q['min_mem_gb']:g} GB)" if q["min_mem_gb"] else "")
+                + (f" (shared, {q['mem_gb']:g} GB)" if q.get("shared") else "")
                 + f": {q['purpose']}"
             )
     else:
@@ -336,7 +377,7 @@ def _lease_id(args: dict) -> str:
 
 def _slim(d: dict) -> dict:
     keep = ("id", "name", "host", "uuid", "memory_gb", "tags", "status", "online", "util_pct",
-            "mem_used_mb", "mem_total_mb", "lease", "unleased")
+            "mem_used_mb", "mem_total_mb", "leases", "unleased", "shared_room_gb", "over_reserved_gb")
     out = {k: d.get(k) for k in keep}
     out["processes"] = [{k: p.get(k) for k in ("pid", "label", "user", "mem_mb")} for p in d["processes"]]
     return out

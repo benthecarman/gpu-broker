@@ -49,6 +49,7 @@ class Config:
     state_dir: Path = field(default_factory=default_state_dir)
     default_ttl_minutes: float = 30
     max_ttl_minutes: float = 24 * 60
+    shared_headroom_gb: float = 2.0
     hosts: list[HostConfig] = field(default_factory=list)
     devices: list[DeviceConfig] = field(default_factory=list)
     client_url: str | None = None
@@ -110,6 +111,7 @@ def parse(raw: dict) -> Config:
         state_dir=Path(os.path.expanduser(state_dir)) if state_dir else default_state_dir(),
         default_ttl_minutes=float(leases.get("default_ttl_minutes", 30)),
         max_ttl_minutes=float(leases.get("max_ttl_minutes", 24 * 60)),
+        shared_headroom_gb=float(leases.get("shared_headroom_gb", 2.0)),
         hosts=hosts,
         devices=devices,
         client_url=client.get("url"),

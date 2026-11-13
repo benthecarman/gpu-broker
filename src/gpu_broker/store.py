@@ -4,6 +4,10 @@ A request and the lease it turns into are one row with one id. The row
 moves waiting -> active -> released/expired, or waiting -> cancelled/expired.
 Both waiting and active rows have to be renewed before ``expires_at``,
 so an agent that dies loses its place in the queue or its device.
+
+A lease is exclusive unless it is shared. A shared lease names how much
+memory it needs, and several fit on one device as long as their memory,
+plus whatever else is using the device, leaves some headroom.
 """
 
 from __future__ import annotations
@@ -12,12 +16,15 @@ import secrets
 import sqlite3
 import threading
 import time
+from collections import defaultdict
 from dataclasses import dataclass, field
 
 WAITING = "waiting"
 ACTIVE = "active"
 LIVE_STATES = (WAITING, ACTIVE)
 HISTORY_DAYS = 30
+# A process that started this soon before a grant may still be the holder's.
+GRANT_SLACK_S = 30
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS leases (
@@ -26,6 +33,8 @@ CREATE TABLE IF NOT EXISTS leases (
     purpose     TEXT NOT NULL,
     selector    TEXT NOT NULL,
     min_mem_gb  REAL NOT NULL DEFAULT 0,
+    shared      INTEGER NOT NULL DEFAULT 0,
+    mem_gb      REAL,
     duration_s  REAL,
     ttl_s       REAL NOT NULL,
     state       TEXT NOT NULL,
@@ -39,6 +48,11 @@ CREATE TABLE IF NOT EXISTS leases (
 );
 CREATE INDEX IF NOT EXISTS leases_state ON leases(state, created_at);
 """
+# Columns added after the first release, for databases made before them.
+ADDED_COLUMNS = {
+    "shared": "INTEGER NOT NULL DEFAULT 0",
+    "mem_gb": "REAL",
+}
 
 
 class BrokerError(Exception):
@@ -59,12 +73,30 @@ class DeviceInfo:
     online: bool = True
     order: int = 0
     uuid: str | None = None
+    # Live memory use, for fitting shared leases. procs holds each GPU
+    # process's (start time, GB); the start time is None when unknown.
+    used_gb: float | None = None
+    procs: tuple[tuple[float | None, float], ...] = ()
 
     def matches(self, selector: str, min_mem_gb: float) -> bool:
         if self.mem_gb + 1e-9 < min_mem_gb:
             return False
         tokens = [t.strip() for t in selector.split(",") if t.strip()]
         return "any" in tokens or any(t == self.id or t in self.tags for t in tokens)
+
+
+@dataclass
+class Load:
+    """The live leases on one device."""
+
+    exclusive: bool = False
+    shared: int = 0
+    reserved_gb: float = 0.0
+    first_grant: float | None = None
+
+    @property
+    def idle(self) -> bool:
+        return not self.exclusive and not self.shared
 
 
 def new_id() -> str:
@@ -79,15 +111,21 @@ class Store:
         default_ttl_s: float = 1800,
         max_ttl_s: float = 86400,
         startup_grace_s: float = 300,
+        headroom_gb: float = 2.0,
     ):
         self.clock = clock
         self.default_ttl_s = default_ttl_s
         self.max_ttl_s = max_ttl_s
+        self.headroom_gb = headroom_gb
         self.lock = threading.RLock()
         self.devices: dict[str, DeviceInfo] = {}
         self.db = sqlite3.connect(path, check_same_thread=False, isolation_level=None)
         self.db.row_factory = sqlite3.Row
         self.db.executescript(SCHEMA)
+        have = {r["name"] for r in self.db.execute("PRAGMA table_info(leases)")}
+        for name, decl in ADDED_COLUMNS.items():
+            if name not in have:
+                self.db.execute(f"ALTER TABLE leases ADD COLUMN {name} {decl}")
         # Nobody could renew while the daemon was down; don't punish them
         # for it by expiring everything the moment it comes back.
         self.db.execute(
@@ -112,6 +150,8 @@ class Store:
         eta_minutes: float | None = None,
         ttl_minutes: float | None = None,
         queue: bool = True,
+        shared: bool = False,
+        mem_gb: float | None = None,
     ) -> dict:
         holder = _text(holder, "holder", 120)
         purpose = _text(purpose, "purpose", 500)
@@ -119,20 +159,29 @@ class Store:
         min_mem_gb = _number(min_mem_gb, "min_mem_gb", 0, 10_000) or 0
         duration_s = _minutes(eta_minutes, "eta_minutes", 60 * 24 * 30)
         ttl_s = self._ttl(ttl_minutes)
+        mem_gb = _number(mem_gb, "mem_gb", 0, 10_000)
+        # Sharing a GPU is opt-in: asking for it takes shared=true.
+        if shared and not mem_gb:
+            raise BrokerError(400, "a shared lease needs mem_gb, the memory it will use")
+        if not shared and mem_gb is not None:
+            raise BrokerError(400, "mem_gb is only for shared leases; to share the GPU, also pass shared=true")
         with self.lock:
-            if not any(d.matches(selector, min_mem_gb) for d in self.devices.values()):
+            need = self._need(min_mem_gb, shared, mem_gb)
+            if not any(d.matches(selector, need) for d in self.devices.values()):
+                what = f"mem_gb={mem_gb:g} plus {self.headroom_gb:g} GB headroom" if shared else f"min_mem_gb={min_mem_gb:g}"
                 raise BrokerError(
                     400,
-                    f"no device matches device={selector!r} min_mem_gb={min_mem_gb:g}; "
+                    f"no device matches device={selector!r} {what}; "
                     f"known devices: {', '.join(sorted(self.devices)) or 'none'}",
                 )
             now = self.clock()
             self._tick(now)
             lid = new_id()
             self.db.execute(
-                "INSERT INTO leases (id, holder, purpose, selector, min_mem_gb, duration_s,"
-                " ttl_s, state, created_at, expires_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
-                (lid, holder, purpose, selector, min_mem_gb, duration_s, ttl_s, WAITING, now, now + ttl_s),
+                "INSERT INTO leases (id, holder, purpose, selector, min_mem_gb, shared, mem_gb, duration_s,"
+                " ttl_s, state, created_at, expires_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                (lid, holder, purpose, selector, min_mem_gb, int(shared), mem_gb, duration_s, ttl_s,
+                 WAITING, now, now + ttl_s),
             )
             self._tick(now)
             row = self._row(lid)
@@ -190,6 +239,29 @@ class Store:
         with self.lock:
             self._tick(self.clock())
 
+    def device_loads(self) -> dict[str, dict]:
+        """Per device: its leases, and the room left for shared leases."""
+        with self.lock:
+            now = self.clock()
+            self._tick(now)
+            loads = self._loads()
+            out = {}
+            for d in self.devices.values():
+                load = loads[d.id]
+                room = self._room(d, load)
+                after = self._split(d, load)[1]
+                out[d.id] = {
+                    "shared_leases": load.shared,
+                    "reserved_gb": load.reserved_gb,
+                    "shared_room_gb": max(0.0, round(room, 1)) if room is not None else None,
+                    # Memory that new processes use beyond what the shared
+                    # holders said they need. Someone is using more than
+                    # they asked for, or something unleased started.
+                    "over_reserved_gb": round(after - load.reserved_gb, 1)
+                    if load.shared and after > load.reserved_gb + 0.5 else None,
+                }
+            return out
+
     def snapshot(self, history: int = 25) -> dict:
         with self.lock:
             now = self.clock()
@@ -216,39 +288,106 @@ class Store:
             " WHERE state IN (?, ?) AND expires_at <= ?",
             (*LIVE_STATES, now),
         )
-        busy = {
-            r["device"]
-            for r in self.db.execute("SELECT device FROM leases WHERE state = ?", (ACTIVE,))
-        }
-        free = [d for d in self.devices.values() if d.online and d.id not in busy]
-        if free:
-            waiting = self.db.execute(
-                "SELECT * FROM leases WHERE state = ? ORDER BY created_at, rowid", (WAITING,)
-            ).fetchall()
-            for w in waiting:
-                fits = [d for d in free if d.matches(w["selector"], w["min_mem_gb"])]
-                if not fits:
-                    continue
-                # Best fit: leave the bigger devices for requests that need them.
-                pick = min(fits, key=lambda d: (d.mem_gb, d.order))
-                free.remove(pick)
-                eta = now + w["duration_s"] if w["duration_s"] else None
-                self._update(
-                    w["id"],
-                    {
-                        "state": ACTIVE,
-                        "device": pick.id,
-                        "granted_at": now,
-                        "eta": eta,
-                        "expires_at": now + w["ttl_s"],
-                    },
-                )
-                if not free:
-                    break
+        waiting = self.db.execute(
+            "SELECT * FROM leases WHERE state = ? ORDER BY created_at, rowid", (WAITING,)
+        ).fetchall()
+        if waiting:
+            self._grant(waiting, now)
         self.db.execute(
             "DELETE FROM leases WHERE state NOT IN (?, ?) AND ended_at < ?",
             (*LIVE_STATES, now - HISTORY_DAYS * 86400),
         )
+
+    def _grant(self, waiting: list[sqlite3.Row], now: float) -> None:
+        loads = self._loads()
+        # Devices an earlier request is waiting on. A later request may not
+        # add a lease to one, or a stream of small shared leases could keep
+        # a big request waiting forever. A device with no lease on it isn't
+        # held back: what keeps the earlier request off it isn't a lease.
+        held_back = set()
+        for w in waiting:
+            fits = [
+                d for d in self.devices.values()
+                if d.online and d.matches(w["selector"], self._need(w["min_mem_gb"], w["shared"], w["mem_gb"]))
+            ]
+            open_ = [d for d in fits if d.id not in held_back or loads[d.id].idle]
+            if w["shared"]:
+                rooms = {d.id: self._room(d, loads[d.id]) for d in open_}
+                cands = [d for d in open_ if rooms[d.id] is not None and rooms[d.id] + 1e-9 >= w["mem_gb"]]
+                # Pack onto devices that are already shared, keeping idle
+                # ones free for exclusive leases; then take the tightest fit.
+                key = lambda d: (loads[d.id].idle, rooms[d.id], d.order)  # noqa: E731
+            else:
+                cands = [d for d in open_ if loads[d.id].idle]
+                # Best fit: leave the bigger devices for requests that need them.
+                key = lambda d: (d.mem_gb, d.order)  # noqa: E731
+            if not cands:
+                held_back.update(d.id for d in fits if not loads[d.id].idle)
+                continue
+            pick = min(cands, key=key)
+            load = loads[pick.id]
+            if w["shared"]:
+                load.shared += 1
+                load.reserved_gb += w["mem_gb"]
+            else:
+                load.exclusive = True
+            load.first_grant = min(load.first_grant or now, now)
+            eta = now + w["duration_s"] if w["duration_s"] else None
+            self._update(
+                w["id"],
+                {
+                    "state": ACTIVE,
+                    "device": pick.id,
+                    "granted_at": now,
+                    "eta": eta,
+                    "expires_at": now + w["ttl_s"],
+                },
+            )
+
+    def _loads(self) -> defaultdict[str, Load]:
+        loads: defaultdict[str, Load] = defaultdict(Load)
+        for r in self.db.execute("SELECT device, shared, mem_gb, granted_at FROM leases WHERE state = ?", (ACTIVE,)):
+            load = loads[r["device"]]
+            if r["shared"]:
+                load.shared += 1
+                load.reserved_gb += r["mem_gb"] or 0
+            else:
+                load.exclusive = True
+            if r["granted_at"] is not None:
+                load.first_grant = min(load.first_grant or r["granted_at"], r["granted_at"])
+        return loads
+
+    def _split(self, d: DeviceInfo, load: Load) -> tuple[float, float]:
+        """GB of d's processes that started before its leases, and after.
+
+        Processes that started after the first lease are taken to be the
+        holders'. A process with no known start time counts as before.
+        """
+        before = after = 0.0
+        for started, gb in d.procs:
+            if load.first_grant is not None and started is not None and started >= load.first_grant - GRANT_SLACK_S:
+                after += gb
+            else:
+                before += gb
+        return before, after
+
+    def _room(self, d: DeviceInfo, load: Load) -> float | None:
+        """GB a new shared lease can still have on d, or None if it can't share."""
+        if load.exclusive or d.used_gb is None:
+            return None
+        before, after = self._split(d, load)
+        # Memory no GPU process accounts for: the driver, the OS on a
+        # unified-memory Spark, and processes the config ignores.
+        other = max(0.0, d.used_gb - before - after)
+        # Holders may not have allocated their memory yet, or may use more
+        # than they said. Count whichever is larger.
+        return d.mem_gb - self.headroom_gb - other - before - max(load.reserved_gb, after)
+
+    def _need(self, min_mem_gb: float, shared, mem_gb: float | None) -> float:
+        """The total memory a device must have to take this request."""
+        if shared:
+            return max(min_mem_gb, (mem_gb or 0) + self.headroom_gb)
+        return min_mem_gb
 
     def _ttl(self, ttl_minutes) -> float:
         ttl_s = _minutes(ttl_minutes, "ttl_minutes", self.max_ttl_s / 60)
@@ -270,15 +409,21 @@ class Store:
         duration_s = v.pop("duration_s")
         v["eta_minutes_requested"] = duration_s / 60 if duration_s else None
         v["device_selector"] = v.pop("selector")
+        v["shared"] = bool(v["shared"])
         if v["state"] == WAITING:
             earlier = self.db.execute(
-                "SELECT selector, min_mem_gb FROM leases WHERE state = ? AND (created_at < ? OR"
+                "SELECT selector, min_mem_gb, shared, mem_gb FROM leases WHERE state = ? AND (created_at < ? OR"
                 " (created_at = ? AND rowid < (SELECT rowid FROM leases WHERE id = ?)))",
                 (WAITING, row["created_at"], row["created_at"], row["id"]),
             ).fetchall()
             # Only count waiters that compete for at least one of my devices.
-            mine = [d for d in self.devices.values() if d.matches(row["selector"], row["min_mem_gb"])]
-            ahead = sum(1 for e in earlier if not mine or any(d.matches(*e) for d in mine))
+            need = self._need(row["min_mem_gb"], row["shared"], row["mem_gb"])
+            mine = [d for d in self.devices.values() if d.matches(row["selector"], need)]
+            ahead = sum(
+                1 for e in earlier
+                if not mine or any(d.matches(e["selector"], self._need(e["min_mem_gb"], e["shared"], e["mem_gb"]))
+                                   for d in mine)
+            )
             v["queue_position"] = ahead + 1
         if v["state"] in LIVE_STATES:
             v["expires_in_s"] = max(0.0, row["expires_at"] - now)
@@ -287,6 +432,10 @@ class Store:
         if dev:
             v["host"] = dev.host
             v["gpu_uuid"] = dev.uuid
+            if v["shared"] and v["mem_gb"] and dev.mem_gb:
+                # What to pass to vLLM's --gpu-memory-utilization or PyTorch's
+                # set_per_process_memory_fraction to stay within mem_gb.
+                v["mem_fraction"] = int(v["mem_gb"] / dev.mem_gb * 1000) / 1000
         return v
 
 

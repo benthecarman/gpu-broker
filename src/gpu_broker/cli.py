@@ -50,6 +50,8 @@ def main(argv=None) -> None:
         s.add_argument("-d", "--device", default=default_device,
                        help="device id, host, tag, comma list, or 'any' (default: %(default)s)")
         s.add_argument("-m", "--min-mem", type=float, default=0, metavar="GB", help="minimum total memory")
+        s.add_argument("-s", "--shared", type=float, metavar="GB",
+                       help="share the GPU with other jobs; this one uses at most GB")
         s.add_argument("--eta", type=float, metavar="MIN", help="expected minutes of use")
         s.add_argument("--ttl", type=float, metavar="MIN", help="minutes the lease lives without renewal")
         s.add_argument("--holder", default=default_holder(), help="who holds it (default: %(default)s)")
@@ -130,6 +132,8 @@ def cmd_request(client, args):
         "purpose": args.purpose,
         "device": args.device,
         "min_mem_gb": args.min_mem,
+        "shared": args.shared is not None,
+        "mem_gb": args.shared,
         "eta_minutes": args.eta,
         "ttl_minutes": args.ttl,
         "queue": not args.no_queue,
@@ -209,6 +213,8 @@ def cmd_run(client, args):
         "purpose": args.purpose,
         "device": args.device,
         "min_mem_gb": args.min_mem,
+        "shared": args.shared is not None,
+        "mem_gb": args.shared,
         "eta_minutes": args.eta,
         "ttl_minutes": args.ttl,
     }
@@ -224,6 +230,11 @@ def cmd_run(client, args):
             print(describe_lease(lease), file=sys.stderr)
             return 3
         env = dict(os.environ, GPU_BROKER_LEASE=lid)
+        if lease.get("shared"):
+            # For the command to cap itself, e.g. vLLM's --gpu-memory-utilization.
+            env["GPU_BROKER_MEM_GB"] = f"{lease['mem_gb']:g}"
+            if lease.get("mem_fraction"):
+                env["GPU_BROKER_MEM_FRACTION"] = f"{lease['mem_fraction']:g}"
         if lease.get("host") == socket.gethostname() and lease.get("gpu_uuid"):
             env["CUDA_VISIBLE_DEVICES"] = lease["gpu_uuid"]
         else:
