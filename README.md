@@ -117,6 +117,26 @@ command = "gpu-broker"
 args = ["mcp"]
 ```
 
+### Antigravity
+
+Antigravity lazy-loads MCP servers by default: it caches `instructions.md` and each tool schema to disk and shows only bare tool names in the initial prompt. To put the tool descriptions directly into context, mark the four tools as eager in `~/.gemini/config/mcp_config.json`:
+
+```json
+{
+  "mcpServers": {
+    "gpu-broker": {
+      "serverUrl": "https://gpu-broker.tail56f8c.ts.net/mcp",
+      "tools": {
+        "list_gpus": { "eager": true },
+        "request_gpu": { "eager": true },
+        "renew_gpu_lease": { "eager": true },
+        "release_gpu": { "eager": true }
+      }
+    }
+  }
+}
+```
+
 ### MCP tools
 
 | Tool | What it does |

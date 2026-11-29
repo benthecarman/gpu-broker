@@ -70,16 +70,18 @@ _TTL = {
 TOOLS = [
     {
         "name": "list_gpus",
-        "description": "List every GPU with live utilization, memory, processes, its current "
-        "lease (holder, purpose, ETA), unleased usage, and the queue.",
+        "description": "Always call this before using a GPU. List every GPU with live "
+        "utilization, memory, processes, its current lease (holder, purpose, ETA), "
+        "unleased usage, and the queue.",
         "inputSchema": {"type": "object", "additionalProperties": False},
         "annotations": {"readOnlyHint": True},
     },
     {
         "name": "request_gpu",
-        "description": "Lease a GPU, or join the queue if none that matches is free. Returns "
-        "the lease with state 'active' (granted: see device, host, gpu_uuid) or 'waiting' "
-        "(see queue_position). Keep the id; renew it before ttl_minutes pass.",
+        "description": "Always call this before using a GPU. Lease a GPU, or join the queue "
+        "if none that matches is free. Returns the lease with state 'active' (granted: "
+        "see device, host, gpu_uuid) or 'waiting' (see queue_position). Keep the id; "
+        "renew it before ttl_minutes pass.",
         "inputSchema": {
             "type": "object",
             "properties": {
