@@ -36,7 +36,6 @@ shared_headroom_gb = 2
 [[hosts]]
 name = "ben-ai-server"
 poll_seconds = 5
-ignore_processes = ["comfyui.service"]
 
 [[hosts]]
 name = "spark-alpha"
@@ -52,6 +51,12 @@ poll_seconds = 15
 # does not change. GPUs found on a host but not listed here still show up,
 # as <host>-gpu<index>. Every device is also tagged with its host name, so
 # `--device spark` or `--device ben-ai-server` picks from a group.
+#
+# An optional `idle_service` names a systemd unit the broker keeps running
+# when the device has no active leases (and no other GPU processes), and
+# stops automatically whenever a lease is granted. `processes` lists the
+# process labels belonging to that service (defaults to `[unit]`); its memory
+# is treated as reclaimable for shared leases and does not flag unleased use.
 [[devices]]
 id = "rtx5090"
 name = "RTX 5090"
@@ -60,6 +65,12 @@ uuid = "GPU-c9619b6c-484a-b172-b6c7-afa7d12273f6"
 memory_gb = 32
 tags = ["local", "x86_64"]
 
+[devices.idle_service]
+unit = "local-model.service"
+processes = ["docker:local-model"]
+start_delay_seconds = 300
+stop_timeout_seconds = 300
+
 [[devices]]
 id = "rtx5060ti"
 name = "RTX 5060 Ti"
@@ -67,6 +78,11 @@ host = "ben-ai-server"
 uuid = "GPU-0d5ebfb4-861e-f1f8-d6be-1c4804c8ae76"
 memory_gb = 16
 tags = ["local", "x86_64"]
+
+[devices.idle_service]
+unit = "comfyui.service"
+start_delay_seconds = 300
+stop_timeout_seconds = 300
 
 # The GB10 shares 128 GB with the OS; about 120 GB is usable.
 [[devices]]

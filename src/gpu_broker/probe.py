@@ -330,16 +330,16 @@ class Monitor:
                     )
                     if gpu:
                         claimed.add(gpu.uuid)
-                    out.append(self._device(d.id, d.name, d.memory_gb, d.tags, d.uuid, host, st, gpu, procs, online))
+                    out.append(self._device(d.id, d.name, d.memory_gb, d.tags, d.uuid, host, st, gpu, procs, online, d.idle_service))
                 extra = [g for g in gpus if g.uuid not in claimed]
                 for g in extra:
                     dev_id = host.name if len(gpus) == 1 and not configured else f"{host.name}-gpu{g.index}"
-                    out.append(self._device(dev_id, None, None, [], g.uuid, host, st, g, procs, online))
+                    out.append(self._device(dev_id, None, None, [], g.uuid, host, st, g, procs, online, None))
         for i, d in enumerate(out):
             d["order"] = i
         return out
 
-    def _device(self, dev_id, name, memory_gb, tags, uuid, host, st, gpu: Gpu | None, procs, online) -> dict:
+    def _device(self, dev_id, name, memory_gb, tags, uuid, host, st, gpu: Gpu | None, procs, online, idle_service) -> dict:
         res = st.result
         mem_total = gpu.mem_total_mb if gpu else None
         mem_used = gpu.mem_used_mb if gpu else None
@@ -358,6 +358,7 @@ class Monitor:
             if gpu and p.gpu_uuid == gpu.uuid
             and not any(fnmatch.fnmatchcase(p.label or "", pat) for pat in host.ignore_processes)
         ]
+        idle_pats = idle_service.processes if idle_service else ()
         return {
             "id": dev_id,
             "name": name or (gpu.name if gpu else dev_id),
@@ -386,6 +387,7 @@ class Monitor:
                     "elapsed_s": p.elapsed_s,
                     "cwd": p.cwd,
                     "cmd": p.cmd,
+                    "idle_service": any(fnmatch.fnmatchcase(p.label or "", pat) for pat in idle_pats),
                 }
                 for p in dev_procs
             ],
@@ -408,6 +410,10 @@ class Monitor:
                         (p["mem_mb"] or 0) / 1024,
                     )
                     for p in d["processes"]
+                    if not p.get("idle_service")
+                ),
+                idle_service_gb=sum(
+                    (p["mem_mb"] or 0) / 1024 for p in d["processes"] if p.get("idle_service")
                 ),
             )
             for d in self.devices()

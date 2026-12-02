@@ -15,6 +15,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from .config import Config
+from .idle import IdleManager
 from .mcp import McpHandler
 from .probe import Monitor
 from .store import GRANT_SLACK_S, BrokerError, Store
@@ -31,10 +32,11 @@ RENEW_FIELDS = ("eta_minutes", "ttl_minutes", "purpose")
 
 
 class App:
-    def __init__(self, cfg: Config, store: Store, monitor: Monitor):
+    def __init__(self, cfg: Config, store: Store, monitor: Monitor, idle: IdleManager | None = None):
         self.cfg = cfg
         self.store = store
         self.monitor = monitor
+        self.idle = idle if idle is not None else IdleManager(cfg, store, monitor)
         self.mcp = McpHandler(self.call)
         hostname = socket.gethostname().lower()
         self.allowed_hosts = {"localhost", "127.0.0.1", "::1", hostname}
@@ -43,8 +45,14 @@ class App:
 
     def sync(self) -> None:
         """Give the scheduler fresh device data, then grant/expire."""
+        before = self.store.active_devices()
         self.store.set_devices(self.monitor.device_infos())
         self.store.tick()
+        after = self.store.active_devices()
+        for dev in before - after:
+            self.idle.on_lease_ended(dev)
+        if after - before:
+            self.idle.notify()
 
     def start_scheduler(self, interval: float = 2.0) -> None:
         def loop():
@@ -56,9 +64,11 @@ class App:
                 self._stop.wait(interval)
 
         threading.Thread(target=loop, name="scheduler", daemon=True).start()
+        self.idle.start(interval=interval)
 
     def stop(self) -> None:
         self._stop.set()
+        self.idle.stop()
 
     def state(self) -> dict:
         devices = self.monitor.devices()
@@ -74,7 +84,11 @@ class App:
             d["leases"] = leases
             # The exclusive lease, or the first shared one.
             d["lease"] = leases[0] if leases else None
-            d["unleased"] = bool(d["processes"]) and not leases
+            foreign = [p for p in d["processes"] if not p.get("idle_service")]
+            d["unleased"] = bool(foreign) and not leases
+            idle_status = self.idle.status(d["id"], bool(leases), bool(foreign))
+            if idle_status is not None:
+                d["idle_service"] = idle_status
             d.update(loads.get(d["id"], {}))
             first_grant = min((l["granted_at"] for l in leases), default=None)
             for p in d["processes"]:
@@ -122,19 +136,28 @@ class App:
                 for flag in ("queue", "shared"):
                     if flag in args:
                         args[flag] = _bool(args[flag])
-                return self._with_processes(self.store.request(**args))
+                return self._after_active(self.store.request(**args), force_stop=True)
         m = _LEASE_PATH.match(path)
         if m:
             lid, action = m.groups()
             if method == "GET" and action is None:
-                return self._with_processes(self.store.get(lid))
+                return self._after_active(self.store.get(lid), force_stop=False)
             if method == "POST" and action == "renew":
-                return self._with_processes(
-                    self.store.renew(lid, **_fields(body, RENEW_FIELDS))
+                return self._after_active(
+                    self.store.renew(lid, **_fields(body, RENEW_FIELDS)), force_stop=False
                 )
             if method == "POST" and action == "release":
-                return self.store.release(lid, reason=str(body.get("reason") or "released by holder")[:200])
+                lease = self.store.release(lid, reason=str(body.get("reason") or "released by holder")[:200])
+                self.idle.on_lease_ended(lease.get("device"))
+                return lease
         raise BrokerError(404, f"no route for {method} {path}")
+
+    def _after_active(self, lease: dict, force_stop: bool) -> dict:
+        if lease["state"] == "active":
+            err = self.idle.ensure_stopped(lease["device"], force=force_stop)
+            if err:
+                lease["idle_service_error"] = err
+        return self._with_processes(lease)
 
     def _with_processes(self, lease: dict) -> dict:
         """Tell an active holder what is already running on their device."""

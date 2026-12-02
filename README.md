@@ -26,7 +26,18 @@ Each GPU process gets a label that says who owns it:
 | `paseo:<id>/<worktree>` | a Paseo agent, from the process's working directory |
 | `python3` | none of the above, so the process name |
 
-A host's `ignore_processes` setting lists labels to leave out entirely, as glob patterns. On ben-ai-server that is `comfyui.service`, which holds little memory and doesn't need a lease. Ignored processes don't show and don't count as unleased use, but their memory still counts toward the device's memory use.
+A host's `ignore_processes` setting lists labels to leave out entirely, as glob patterns. Ignored processes don't show and don't count as unleased use, but their memory still counts toward the device's memory use.
+
+### Idle services
+
+A device can configure an `idle_service`: a systemd unit (such as `local-model.service` on the 5090 or `comfyui.service` on the 5060 Ti) that the broker keeps running whenever the device has no active leases and no other GPU processes.
+
+- When a lease (exclusive or shared) is granted on that device, the broker stops the unit (`systemctl stop <unit>`), waits for its GPU processes to exit, and re-probes the host before returning the active lease.
+- While no lease is active, the idle service's processes do not flag the device as "Unleased use", and their memory counts as reclaimable when checking room for a shared lease.
+- When the last lease ends and no other GPU processes are running, the broker waits `start_delay_seconds` (300 s / 5 minutes by default, to avoid thrashing between back-to-back leases) and starts the unit again (`systemctl start --no-block <unit>`).
+- If a start fails or is skipped (for example by an `ExecCondition`), the broker backs off exponentially up to 10 minutes instead of looping.
+- For container-backed units whose GPU processes show up under a different label (like `docker:local-model`), set `processes = ["docker:local-model"]` so the broker recognizes them as belonging to the idle service.
+- The daemon's user needs permission (e.g. polkit `server.benUnits`) to start and stop those units without sudo.
 
 Command lines on the dashboard have anything that looks like a key, token or password replaced with `***`.
 
@@ -54,7 +65,7 @@ A small job (tests, embeddings, a small model) doesn't need a whole GPU. It can 
 - A later request can't add a lease to a device an earlier request is waiting for. Without this rule, a stream of small shared leases could keep a waiting exclusive request off a device forever. A device with no lease on it is an exception: what keeps the earlier request off it is unleased use, not a lease.
 - The jobs on a shared GPU split its compute. Don't use a shared lease for benchmarks.
 
-A lease is an agreement between agents. The broker never stops a process. If a device has processes that hold no lease, the dashboard marks it "Unleased use". If a holder's device already had processes running before the lease began (the vLLM `local-model` service on the 5090, for example), the dashboard and the lease response both list them.
+Other than configured idle services, a lease is an agreement between agents: the broker never stops other processes. If a device has non-idle processes that hold no lease, the dashboard marks it "Unleased use" and pauses starting the idle service until they finish. If a holder's device already had processes running before the lease began, the dashboard and the lease response both list them.
 
 ## Run it
 
@@ -207,6 +218,7 @@ There is no login. Anyone on the tailnet can make or release leases, which is fi
 src/gpu_broker/
   store.py        leases, queue, scheduler (SQLite)
   probe.py        probe script, parser, process labels, Monitor threads
+  idle.py         per-device idle systemd service lifecycle
   server.py       HTTP API, dashboard, /mcp, binding
   mcp.py          MCP tools and JSON-RPC handling (HTTP and stdio)
   cli.py          command line

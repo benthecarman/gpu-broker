@@ -35,6 +35,8 @@ in
       description = ''
         User the daemon runs as. Remote hosts are probed with this user's
         SSH keys and config, so its keys must reach them without an agent.
+        If any device sets idle_service, this user must be allowed to start
+        and stop those systemd units without sudo (e.g. via polkit).
       '';
     };
     settings = lib.mkOption {

@@ -37,7 +37,7 @@ def _host(addr: str) -> str:
 
 
 class Client:
-    def __init__(self, url: str | None = None, timeout: float = 15):
+    def __init__(self, url: str | None = None, timeout: float = 330):
         self.url = (url or default_url()).rstrip("/")
         self.timeout = timeout
 

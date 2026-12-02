@@ -8,6 +8,7 @@ python3Packages.buildPythonApplication {
     fileset = lib.fileset.unions [
       ../pyproject.toml
       ../README.md
+      ../config.example.toml
       ../src
       ../tests
     ];

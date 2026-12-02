@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import os
+import re
 import socket
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 
 DEFAULT_PORT = 7878
+_UNIT_NAME_RE = re.compile(r"^[A-Za-z0-9@._:-]+$")
 
 
 def default_config_path() -> Path:
@@ -32,6 +34,33 @@ class HostConfig:
 
 
 @dataclass
+class IdleServiceConfig:
+    """A systemd unit to keep running on a device when it has no active leases."""
+
+    unit: str
+    # Process label glob patterns belonging to this service; defaults to [unit].
+    processes: list[str] = field(default_factory=list)
+    # Wait this long after the device becomes idle before starting the unit, so
+    # back-to-back leases don't thrash a heavy service like vLLM.
+    start_delay_seconds: float = 300.0
+    # How long to wait for `systemctl stop` and GPU processes to clear on grant.
+    stop_timeout_seconds: float = 300.0
+
+    def __post_init__(self):
+        self.unit = self.unit.strip()
+        if not self.unit or not _UNIT_NAME_RE.match(self.unit):
+            raise ValueError(f"invalid systemd unit name: {self.unit!r}")
+        if "." not in self.unit:
+            self.unit = f"{self.unit}.service"
+        if self.start_delay_seconds < 0:
+            raise ValueError("idle_service.start_delay_seconds must be >= 0")
+        if self.stop_timeout_seconds <= 0:
+            raise ValueError("idle_service.stop_timeout_seconds must be > 0")
+        if not self.processes:
+            self.processes = [self.unit]
+
+
+@dataclass
 class DeviceConfig:
     id: str
     host: str
@@ -40,6 +69,7 @@ class DeviceConfig:
     name: str | None = None
     memory_gb: float | None = None
     tags: list[str] = field(default_factory=list)
+    idle_service: IdleServiceConfig | None = None
 
 
 @dataclass
@@ -71,6 +101,23 @@ def load(path: str | os.PathLike | None = None) -> Config:
     return parse(raw)
 
 
+def _parse_idle_service(raw, device_id: str) -> IdleServiceConfig | None:
+    if raw is None:
+        return None
+    if isinstance(raw, str):
+        return IdleServiceConfig(unit=raw)
+    if not isinstance(raw, dict):
+        raise ValueError(f"device {device_id!r} idle_service must be a string or table")
+    if not raw.get("unit") or not isinstance(raw.get("unit"), str):
+        raise ValueError(f"device {device_id!r} idle_service needs a unit name")
+    return IdleServiceConfig(
+        unit=raw["unit"],
+        processes=list(raw.get("processes", [])),
+        start_delay_seconds=float(raw.get("start_delay_seconds", 300.0)),
+        stop_timeout_seconds=float(raw.get("stop_timeout_seconds", 300.0)),
+    )
+
+
 def parse(raw: dict) -> Config:
     server = raw.get("server", {})
     leases = raw.get("leases", {})
@@ -95,6 +142,7 @@ def parse(raw: dict) -> Config:
             name=d.get("name"),
             memory_gb=d.get("memory_gb"),
             tags=list(d.get("tags", [])),
+            idle_service=_parse_idle_service(d.get("idle_service"), d["id"]),
         )
         if hosts and dev.host not in host_names:
             raise ValueError(f"device {dev.id!r} names unknown host {dev.host!r}")

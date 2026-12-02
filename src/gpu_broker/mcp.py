@@ -52,10 +52,11 @@ jobs on a GPU share its compute.
 
 Leases and queue places expire when not renewed within their TTL (30 minutes \
 by default), so renew while you work, and call release_gpu as soon as you are \
-done. A lease is a promise between agents: the broker does not stop processes. \
-If the device already has unleased processes on it (for example a vLLM \
-service), they are listed; do not stop anything you did not start unless \
-your instructions allow it."""
+done. Some devices run an idle service (such as local-model or comfyui) when \
+no lease is active; the broker stops it automatically when your lease is \
+granted and starts it again once the device is idle, so do not stop or start \
+it yourself. Otherwise a lease is a promise between agents: do not stop any \
+other process you did not start unless your instructions allow it."""
 
 _LEASE_ID = {"type": "string", "description": "Lease or request id, like L-1a2b3c4d."}
 _ETA = {
@@ -181,9 +182,14 @@ def describe_lease(lease: dict) -> str:
                 f" It is SHARED: other jobs may run on this GPU. Keep yours under "
                 f"{lease['mem_gb']:g} GB{caps}."
             )
+        idle_err = (
+            f" Warning: could not stop idle service ({lease['idle_service_error']})."
+            if lease.get("idle_service_error")
+            else ""
+        )
         return (
             f"Lease {lid} is ACTIVE on {lease['device']}{eta}. Renew before "
-            f"{clock_time(lease['expires_at'])} (TTL {lease['ttl_minutes']:g} min).{pin}{share}{running}"
+            f"{clock_time(lease['expires_at'])} (TTL {lease['ttl_minutes']:g} min).{pin}{share}{idle_err}{running}"
         )
     if lease["state"] == "waiting":
         return (
@@ -223,7 +229,8 @@ def describe_state(state: dict) -> str:
             body = "FREE" + (" but has UNLEASED processes" if d["unleased"] else "")
             if d.get("shared_room_gb") is not None:
                 body += f"; room for a {d['shared_room_gb']:g} GB shared lease"
-        lines.append(f"{head}: {body}{util}{mem}; processes: {procs}")
+        idle = _describe_idle(d)
+        lines.append(f"{head}: {body}{util}{mem}{idle}; processes: {procs}")
     if state["queue"]:
         lines.append("Queue:")
         for q in state["queue"]:
@@ -377,11 +384,34 @@ def _lease_id(args: dict) -> str:
     return lid
 
 
+def _describe_idle(d: dict) -> str:
+    svc = d.get("idle_service")
+    if not svc:
+        return ""
+    st = svc["state"]
+    if st in ("running", "starting"):
+        detail = f"{st}, stops on lease"
+    elif st == "stopping":
+        detail = "stopping"
+    elif d.get("leases"):
+        detail = f"{st} while leased"
+    elif d.get("unleased"):
+        detail = "paused, unleased GPU use"
+    elif svc.get("start_in_s"):
+        detail = f"{st}, starts in {int(round(svc['start_in_s']))}s"
+    else:
+        detail = st
+    if svc.get("error"):
+        detail += f" ({svc['error']})"
+    return f"; idle service: {svc['unit']} ({detail})"
+
+
 def _slim(d: dict) -> dict:
     keep = ("id", "name", "host", "uuid", "memory_gb", "tags", "status", "online", "util_pct",
-            "mem_used_mb", "mem_total_mb", "leases", "unleased", "shared_room_gb", "over_reserved_gb")
+            "mem_used_mb", "mem_total_mb", "leases", "unleased", "shared_room_gb", "over_reserved_gb",
+            "idle_service")
     out = {k: d.get(k) for k in keep}
-    out["processes"] = [{k: p.get(k) for k in ("pid", "label", "user", "mem_mb")} for p in d["processes"]]
+    out["processes"] = [{k: p.get(k) for k in ("pid", "label", "user", "mem_mb", "idle_service")} for p in d["processes"]]
     return out
 
 

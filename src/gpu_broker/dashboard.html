@@ -181,6 +181,19 @@ function deviceCard(d, now) {
       ? `Room for ${d.shared_room_gb} GB of shared leases`
       : "No room left for shared leases"));
   }
+  if (d.idle_service) {
+    const s = d.idle_service;
+    let detail = s.state;
+    if (s.state === "running" || s.state === "starting") detail = `${s.state} · stops automatically on lease`;
+    else if (s.state === "stopping") detail = "stopping for lease…";
+    else if (d.leases.length) detail = `${s.state} while leased`;
+    else if (d.unleased) detail = "paused · unleased GPU use";
+    else if (s.start_in_s) detail = `${s.state} · starts in ${dur(s.start_in_s)}`;
+    parts.push(h("div", { class: "meta" }, `Idle service: ${s.unit} (${detail})`));
+    if (s.error) {
+      parts.push(h("div", { class: "warn-line" }, `⚠ Idle service ${s.unit}: ${s.error}`));
+    }
+  }
   if (d.over_reserved_gb) {
     parts.push(h("div", { class: "warn-line" },
       `⚠ Jobs started since the first shared lease use ${d.over_reserved_gb} GB more than the shared leases asked for.`));
@@ -203,6 +216,7 @@ function deviceCard(d, now) {
       h("thead", {}, h("tr", {}, h("th", {}, "Process"), h("th", {}, "User"), h("th", {}, "Memory"), h("th", {}, "Running"))),
       h("tbody", {}, d.processes.map((p) => h("tr", { title: p.cmd || p.name },
         h("td", {}, p.label, h("div", { class: "cmd" }, `pid ${p.pid} · ${p.name}` + (p.cwd ? ` · ${p.cwd}` : "") +
+          (p.idle_service ? " · idle service" : "") +
           (p.before_lease ? (d.leases.length > 1 ? " · started before these leases" : " · started before the lease") : ""))),
         h("td", {}, p.user || "?"),
         h("td", { class: "num" }, p.mem_mb == null ? "?" : gb(p.mem_mb) + " GB"),

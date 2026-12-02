@@ -75,8 +75,11 @@ class DeviceInfo:
     uuid: str | None = None
     # Live memory use, for fitting shared leases. procs holds each GPU
     # process's (start time, GB); the start time is None when unknown.
+    # idle_service_gb is memory held by this device's managed idle service,
+    # which is freed automatically when a lease is granted.
     used_gb: float | None = None
     procs: tuple[tuple[float | None, float], ...] = ()
+    idle_service_gb: float = 0.0
 
     def matches(self, selector: str, min_mem_gb: float) -> bool:
         if self.mem_gb + 1e-9 < min_mem_gb:
@@ -239,6 +242,14 @@ class Store:
         with self.lock:
             self._tick(self.clock())
 
+    def active_devices(self) -> set[str]:
+        """Device ids that currently hold at least one active lease."""
+        with self.lock:
+            rows = self.db.execute(
+                "SELECT DISTINCT device FROM leases WHERE state = ? AND device IS NOT NULL", (ACTIVE,)
+            ).fetchall()
+            return {r["device"] for r in rows}
+
     def device_loads(self) -> dict[str, dict]:
         """Per device: its leases, and the room left for shared leases."""
         with self.lock:
@@ -376,9 +387,13 @@ class Store:
         if load.exclusive or d.used_gb is None:
             return None
         before, after = self._split(d, load)
+        # When no lease is active, the device's idle service will be stopped
+        # before the new lease runs, so its memory is reclaimable. Once a lease
+        # is active, any idle-service memory still on the card counts against room.
+        reclaimable = d.idle_service_gb if load.idle else 0.0
         # Memory no GPU process accounts for: the driver, the OS on a
         # unified-memory Spark, and processes the config ignores.
-        other = max(0.0, d.used_gb - before - after)
+        other = max(0.0, d.used_gb - before - after - reclaimable)
         # Holders may not have allocated their memory yet, or may use more
         # than they said. Count whichever is larger.
         return d.mem_gb - self.headroom_gb - other - before - max(load.reserved_gb, after)
