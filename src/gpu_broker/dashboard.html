@@ -5,102 +5,1234 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>GPU broker</title>
 <link rel="icon" href="/favicon.ico" sizes="any">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet">
+<script>
+(function () {
+  try {
+    var pref = localStorage.getItem("gpu-broker-theme");
+    if (pref === "light" || pref === "dark") {
+      document.documentElement.dataset.theme = pref;
+    }
+  } catch (_) {}
+})();
+</script>
 <style>
   :root {
     color-scheme: light;
-    --surface: #fcfcfb; --card: #ffffff; --text: #0b0b0b; --text-2: #52514e; --muted: #7a7974;
-    --hairline: rgba(11,11,11,0.10); --grid: #e1e0d9;
-    --accent: #2a78d6; --accent-track: #d6e5f7;
-    --good: #0ca30c; --warning: #fab219; --serious: #ec835a; --critical: #d03b3b;
-    --good-ink: #006300;
+    --font-sans: "IBM Plex Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+    --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+
+    --bg: #f3f5f8;
+    --surface: #ffffff;
+    --surface-2: #f7f9fc;
+    --surface-hover: #eef2f7;
+    --header-bg: rgba(243, 245, 248, 0.86);
+    --border: rgba(15, 23, 42, 0.09);
+    --border-strong: rgba(15, 23, 42, 0.16);
+    --divider: rgba(15, 23, 42, 0.07);
+
+    --text: #0f172a;
+    --text-2: #475569;
+    --muted: #64748b;
+
+    --free: #059669;
+    --free-bg: rgba(5, 150, 105, 0.10);
+    --leased: #2563eb;
+    --leased-bg: rgba(37, 99, 235, 0.10);
+    --shared: #0891b2;
+    --shared-bg: rgba(8, 145, 178, 0.10);
+    --unleased: #d97706;
+    --unleased-bg: rgba(217, 119, 6, 0.11);
+    --offline: #dc2626;
+    --offline-bg: rgba(220, 38, 38, 0.10);
+    --overdue: #ea580c;
+    --overdue-bg: rgba(234, 88, 12, 0.12);
+
+    --bar-track: rgba(15, 23, 42, 0.08);
+    --bar-idle-a: rgba(5, 150, 105, 0.34);
+    --bar-idle-b: rgba(5, 150, 105, 0.14);
+    --shadow-card: 0 1px 2px rgba(15, 23, 42, 0.04), 0 4px 12px rgba(15, 23, 42, 0.025);
   }
+
   @media (prefers-color-scheme: dark) {
-    :root {
+    :root:not([data-theme="light"]) {
       color-scheme: dark;
-      --surface: #1a1a19; --card: #222220; --text: #f0efec; --text-2: #c3c2b7; --muted: #8f8e88;
-      --hairline: rgba(255,255,255,0.10); --grid: #2c2c2a;
-      --accent: #3987e5; --accent-track: #22344b;
-      --good-ink: #0ca30c;
+      --bg: #0b0e13;
+      --surface: #12161e;
+      --surface-2: #171c26;
+      --surface-hover: #1c222e;
+      --header-bg: rgba(11, 14, 19, 0.84);
+      --border: rgba(255, 255, 255, 0.08);
+      --border-strong: rgba(255, 255, 255, 0.16);
+      --divider: rgba(255, 255, 255, 0.06);
+
+      --text: #eef2f8;
+      --text-2: #a0aab8;
+      --muted: #7a8596;
+
+      --free: #10b981;
+      --free-bg: rgba(16, 185, 129, 0.14);
+      --leased: #3b82f6;
+      --leased-bg: rgba(59, 130, 246, 0.15);
+      --shared: #06b6d4;
+      --shared-bg: rgba(6, 182, 212, 0.15);
+      --unleased: #f59e0b;
+      --unleased-bg: rgba(245, 158, 11, 0.14);
+      --offline: #ef4444;
+      --offline-bg: rgba(239, 68, 68, 0.15);
+      --overdue: #fb923c;
+      --overdue-bg: rgba(251, 146, 60, 0.16);
+
+      --bar-track: rgba(255, 255, 255, 0.08);
+      --bar-idle-a: rgba(16, 185, 129, 0.44);
+      --bar-idle-b: rgba(16, 185, 129, 0.18);
+      --shadow-card: 0 1px 0 rgba(255, 255, 255, 0.03) inset, 0 8px 24px rgba(0, 0, 0, 0.24);
     }
   }
-  * { box-sizing: border-box; }
-  body { margin: 0; background: var(--surface); color: var(--text);
-         font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
-  header { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 16px;
-           padding: 16px 24px 8px; }
-  h1 { font-size: 20px; margin: 0; font-weight: 600; }
-  h2 { font-size: 15px; font-weight: 600; margin: 28px 0 8px; }
-  .sub { color: var(--text-2); }
-  main { padding: 0 24px 32px; max-width: 1500px; }
-  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(340px, 1fr)); gap: 16px; margin-top: 8px; }
-  .card { background: var(--card); border: 1px solid var(--hairline); border-radius: 10px; padding: 14px 16px;
-          display: flex; flex-direction: column; gap: 10px; min-width: 0; }
-  .card.unleased { border-color: var(--warning); }
-  .card.offline { opacity: .75; }
-  .row { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
-  .name { font-weight: 600; font-size: 16px; }
-  .meta { color: var(--text-2); font-size: 12.5px; }
-  .badge { display: inline-flex; align-items: center; gap: 5px; border-radius: 999px; padding: 1px 9px;
-           font-size: 12px; font-weight: 600; white-space: nowrap; color: #fff; }
-  .badge.free { background: var(--good); }
-  .badge.leased { background: var(--accent); }
-  .badge.shared { background: transparent; color: var(--accent); box-shadow: inset 0 0 0 1.5px var(--accent); }
-  .badge.unleased { background: var(--warning); color: #0b0b0b; }
-  .badge.offline { background: var(--critical); }
-  .badge.overdue { background: var(--serious); color: #0b0b0b; }
-  .meter-label { display: flex; justify-content: space-between; font-size: 12.5px; color: var(--text-2); }
-  .meter-label b { color: var(--text); font-weight: 600; font-variant-numeric: tabular-nums; }
-  .meter { height: 8px; border-radius: 4px; background: var(--accent-track); overflow: hidden; margin-top: 3px; }
-  .meter > div { height: 100%; background: var(--accent); border-radius: 4px; min-width: 0; transition: width .4s; }
-  .lease { border-top: 1px solid var(--grid); padding-top: 10px; display: grid;
-           grid-template-columns: max-content 1fr; gap: 2px 12px; font-size: 13px; }
-  .lease dt { color: var(--text-2); }
-  .lease dd { margin: 0; overflow-wrap: anywhere; }
-  .warn-line { font-size: 13px; color: var(--text); background: color-mix(in srgb, var(--warning) 18%, transparent);
-               border-radius: 6px; padding: 6px 8px; }
-  table { border-collapse: collapse; width: 100%; font-size: 13px; }
-  th { text-align: left; font-weight: 600; color: var(--text-2); font-size: 12px; padding: 4px 8px 4px 0;
-       border-bottom: 1px solid var(--grid); }
-  td { padding: 5px 8px 5px 0; border-bottom: 1px solid var(--grid); vertical-align: top; }
-  td.num { font-variant-numeric: tabular-nums; white-space: nowrap; }
-  .procs td:first-child { font-weight: 500; overflow-wrap: anywhere; }
-  .cmd { color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
-  .empty { color: var(--muted); font-size: 13px; }
-  .wide { background: var(--card); border: 1px solid var(--hairline); border-radius: 10px; padding: 8px 16px 12px; overflow-x: auto; }
-  #error { display: none; margin: 8px 24px 0; padding: 8px 12px; border-radius: 8px; color: #fff; background: var(--critical); }
-  .legend { color: var(--text-2); font-size: 12.5px; display: flex; gap: 14px; flex-wrap: wrap; }
+
+  :root[data-theme="dark"] {
+    color-scheme: dark;
+    --bg: #0b0e13;
+    --surface: #12161e;
+    --surface-2: #171c26;
+    --surface-hover: #1c222e;
+    --header-bg: rgba(11, 14, 19, 0.84);
+    --border: rgba(255, 255, 255, 0.08);
+    --border-strong: rgba(255, 255, 255, 0.16);
+    --divider: rgba(255, 255, 255, 0.06);
+
+    --text: #eef2f8;
+    --text-2: #a0aab8;
+    --muted: #7a8596;
+
+    --free: #10b981;
+    --free-bg: rgba(16, 185, 129, 0.14);
+    --leased: #3b82f6;
+    --leased-bg: rgba(59, 130, 246, 0.15);
+    --shared: #06b6d4;
+    --shared-bg: rgba(6, 182, 212, 0.15);
+    --unleased: #f59e0b;
+    --unleased-bg: rgba(245, 158, 11, 0.14);
+    --offline: #ef4444;
+    --offline-bg: rgba(239, 68, 68, 0.15);
+    --overdue: #fb923c;
+    --overdue-bg: rgba(251, 146, 60, 0.16);
+
+    --bar-track: rgba(255, 255, 255, 0.08);
+    --bar-idle-a: rgba(16, 185, 129, 0.44);
+    --bar-idle-b: rgba(16, 185, 129, 0.18);
+    --shadow-card: 0 1px 0 rgba(255, 255, 255, 0.03) inset, 0 8px 24px rgba(0, 0, 0, 0.24);
+  }
+
+  *, *::before, *::after { box-sizing: border-box; }
+
+  html {
+    background: var(--bg);
+    color: var(--text);
+    font-family: var(--font-sans);
+    font-size: 14px;
+    line-height: 1.5;
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+  }
+
+  body {
+    margin: 0;
+    min-height: 100vh;
+    background: var(--bg);
+  }
+
+  /* ── Top Bar ─────────────────────────────────────────────────────────── */
+  .topbar {
+    position: sticky;
+    top: 0;
+    z-index: 20;
+    background: var(--header-bg);
+    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
+    border-bottom: 1px solid var(--border);
+  }
+
+  .topbar-inner {
+    max-width: 1440px;
+    margin: 0 auto;
+    padding: 8px 24px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+  }
+
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    min-width: 0;
+  }
+
+  .brand-mark {
+    width: 26px;
+    height: 26px;
+    flex-shrink: 0;
+    color: var(--leased);
+  }
+
+  .brand h1 {
+    margin: 0;
+    font-size: 1.25rem;
+    font-weight: 600;
+    letter-spacing: -0.025em;
+    line-height: 1.2;
+    white-space: nowrap;
+  }
+
+  .server-name {
+    color: var(--muted);
+    font-family: var(--font-mono);
+    font-size: 0.8125rem;
+    padding-left: 12px;
+    border-left: 1px solid var(--border-strong);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .topbar-controls {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    flex-shrink: 0;
+  }
+
+  .updated {
+    color: var(--text-2);
+    font-size: 0.8125rem;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+
+  .icon-btn {
+    appearance: none;
+    background: var(--surface);
+    color: var(--text-2);
+    border: 1px solid var(--border);
+    border-radius: 7px;
+    height: 30px;
+    padding: 0 10px;
+    font-family: var(--font-sans);
+    font-size: 0.8125rem;
+    font-weight: 500;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    cursor: pointer;
+    transition: background-color 160ms cubic-bezier(0.22, 1, 0.36, 1),
+                color 160ms cubic-bezier(0.22, 1, 0.36, 1),
+                border-color 160ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .icon-btn:hover {
+    background: var(--surface-hover);
+    color: var(--text);
+    border-color: var(--border-strong);
+  }
+
+  .icon-btn:focus-visible,
+  .seg-control button:focus-visible,
+  .search-input:focus-visible,
+  .copy-id:focus-visible {
+    outline: 2px solid var(--leased);
+    outline-offset: 2px;
+  }
+
+  .icon-btn svg {
+    width: 14px;
+    height: 14px;
+    flex-shrink: 0;
+  }
+
+  .icon-btn.spinning svg {
+    animation: spin 650ms linear infinite;
+  }
+
+  @keyframes spin {
+    to { transform: rotate(360deg); }
+  }
+
+  .seg-control {
+    display: inline-flex;
+    align-items: center;
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    border-radius: 7px;
+    padding: 2px;
+    gap: 1px;
+  }
+
+  .seg-control button {
+    appearance: none;
+    border: 0;
+    background: transparent;
+    color: var(--text-2);
+    font-family: var(--font-sans);
+    font-size: 0.8125rem;
+    font-weight: 500;
+    padding: 3px 9px;
+    border-radius: 5px;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: background-color 160ms cubic-bezier(0.22, 1, 0.36, 1),
+                color 160ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .seg-control button:hover {
+    color: var(--text);
+  }
+
+  .seg-control button[aria-pressed="true"] {
+    background: var(--surface);
+    color: var(--text);
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.10);
+  }
+
+  /* ── Main Container ──────────────────────────────────────────────────── */
+  main {
+    max-width: 1440px;
+    margin: 0 auto;
+    padding: 12px 24px 36px;
+  }
+
+  #error {
+    display: none;
+    margin-bottom: 12px;
+    padding: 8px 14px;
+    border-radius: 8px;
+    background: var(--offline-bg);
+    border: 1px solid color-mix(in srgb, var(--offline) 40%, transparent);
+    color: var(--text);
+    font-size: 0.875rem;
+    font-weight: 500;
+  }
+
+  /* ── Fleet Overview Strip ────────────────────────────────────────────── */
+  .overview {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    box-shadow: var(--shadow-card);
+    margin-bottom: 12px;
+    overflow: hidden;
+  }
+
+  .overview-cell {
+    padding: 9px 15px;
+    min-width: 0;
+  }
+
+  .overview-cell + .overview-cell {
+    border-left: 1px solid var(--divider);
+  }
+
+  .overview-top {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .overview-label {
+    color: var(--text-2);
+    font-size: 0.8125rem;
+    font-weight: 500;
+    white-space: nowrap;
+  }
+
+  .overview-value {
+    font-size: 1rem;
+    font-weight: 600;
+    letter-spacing: -0.02em;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+
+  .overview-sub {
+    color: var(--muted);
+    font-size: 0.8125rem;
+    font-weight: 400;
+    margin-top: 2px;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .state-counts {
+    display: flex;
+    align-items: center;
+    gap: 4px 10px;
+    flex-wrap: wrap;
+    margin-top: 2px;
+  }
+
+  .state-count {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 0.8125rem;
+    color: var(--text-2);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    flex-shrink: 0;
+    display: inline-block;
+  }
+
+  .dot.free { background: var(--free); }
+  .dot.leased { background: var(--leased); }
+  .dot.shared { background: var(--shared); }
+  .dot.unleased { background: var(--unleased); }
+  .dot.offline { background: var(--offline); }
+  .dot.overdue { background: var(--overdue); }
+  .dot.muted { background: var(--muted); }
+
+  /* ── GPU Grid ────────────────────────────────────────────────────────── */
+  .grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+  }
+
+  .grid[data-count="1"] {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  @media (min-width: 1360px) {
+    .grid[data-count="3"],
+    .grid[data-count="5"],
+    .grid[data-count="6"] {
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+  }
+
+  .gpu {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-top: 2px solid var(--border);
+    border-radius: 10px;
+    box-shadow: var(--shadow-card);
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    overflow: hidden;
+    transition: border-color 180ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .gpu.free { border-top-color: var(--free); }
+  .gpu.leased { border-top-color: var(--leased); }
+  .gpu.shared { border-top-color: var(--shared); }
+  .gpu.unleased {
+    border-top-color: var(--unleased);
+    border-color: color-mix(in srgb, var(--unleased) 42%, var(--border));
+  }
+  .gpu.offline {
+    border-top-color: var(--offline);
+    border-color: color-mix(in srgb, var(--offline) 36%, var(--border));
+  }
+
+  .gpu-head {
+    padding: 11px 16px 8px;
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 10px;
+  }
+
+  .gpu-identity {
+    min-width: 0;
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+
+  .gpu-name {
+    font-size: 1.0625rem;
+    font-weight: 600;
+    letter-spacing: -0.02em;
+    line-height: 1.2;
+    margin: 0;
+    white-space: nowrap;
+  }
+
+  .gpu-spec {
+    color: var(--text-2);
+    font-size: 0.8125rem;
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    flex-wrap: wrap;
+  }
+
+  .mono {
+    font-family: var(--font-mono);
+  }
+
+  .sep {
+    color: var(--muted);
+    opacity: 0.65;
+  }
+
+  .status-group {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-shrink: 0;
+    padding-top: 2px;
+  }
+
+  .status-label {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 0.8125rem;
+    font-weight: 600;
+    white-space: nowrap;
+  }
+
+  .status-label.free { color: var(--free); }
+  .status-label.leased { color: var(--leased); }
+  .status-label.shared { color: var(--shared); }
+  .status-label.unleased { color: var(--unleased); }
+  .status-label.offline { color: var(--offline); }
+  .status-label.overdue { color: var(--overdue); }
+
+  /* ── Telemetry Meters ────────────────────────────────────────────────── */
+  .telemetry {
+    padding: 0 16px 10px;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.35fr);
+    gap: 16px;
+    align-items: start;
+  }
+
+  .metric-row {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 0.8125rem;
+    margin-bottom: 4px;
+  }
+
+  .metric-name {
+    color: var(--text-2);
+    font-weight: 500;
+    white-space: nowrap;
+  }
+
+  .metric-readout {
+    display: inline-flex;
+    align-items: baseline;
+    gap: 8px;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+
+  .metric-env {
+    color: var(--muted);
+    font-family: var(--font-mono);
+    font-size: 0.8125rem;
+  }
+
+  .metric-val {
+    color: var(--text);
+    font-family: var(--font-mono);
+    font-weight: 600;
+    font-size: 0.8125rem;
+  }
+
+  .bar {
+    position: relative;
+    height: 6px;
+    border-radius: 3px;
+    background: var(--bar-track);
+    overflow: hidden;
+    display: flex;
+  }
+
+  .bar-fill {
+    height: 100%;
+    min-width: 0;
+    background: var(--leased);
+    transition: width 240ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .gpu.shared .bar-fill.active { background: var(--shared); }
+  .gpu.unleased .bar-fill.active { background: var(--unleased); }
+  .gpu.offline .bar-fill.active { background: var(--muted); }
+
+  .bar-fill.idle {
+    background: repeating-linear-gradient(
+      -55deg,
+      var(--bar-idle-a),
+      var(--bar-idle-a) 4px,
+      var(--bar-idle-b) 4px,
+      var(--bar-idle-b) 8px
+    );
+  }
+
+  .bar-marker {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    width: 2px;
+    background: var(--text);
+    opacity: 0.55;
+    pointer-events: none;
+  }
+
+  .metric-caption {
+    margin-top: 4px;
+    color: var(--muted);
+    font-size: 0.8125rem;
+    display: flex;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .reclaim-note {
+    color: var(--free);
+  }
+
+  /* ── Lease Band ──────────────────────────────────────────────────────── */
+  .lease-band {
+    border-top: 1px solid var(--divider);
+    background: var(--surface-2);
+    padding: 8px 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+  }
+
+  .lease-top {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+
+  .lease-holder {
+    font-weight: 600;
+    font-size: 0.875rem;
+    color: var(--text);
+    overflow-wrap: anywhere;
+  }
+
+  .lease-right {
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+    flex-shrink: 0;
+  }
+
+  .lease-budget {
+    color: var(--shared);
+    font-family: var(--font-mono);
+    font-size: 0.8125rem;
+    font-weight: 500;
+  }
+
+  .copy-id {
+    appearance: none;
+    background: transparent;
+    border: 0;
+    padding: 0;
+    color: var(--muted);
+    font-family: var(--font-mono);
+    font-size: 0.8125rem;
+    cursor: pointer;
+    transition: color 140ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .copy-id:hover {
+    color: var(--text);
+  }
+
+  .copy-id.copied {
+    color: var(--free);
+  }
+
+  .lease-purpose {
+    color: var(--text-2);
+    font-size: 0.8125rem;
+    line-height: 1.4;
+    overflow-wrap: anywhere;
+  }
+
+  .lease-meta {
+    display: flex;
+    align-items: baseline;
+    flex-wrap: wrap;
+    gap: 2px 12px;
+    padding-top: 2px;
+    font-size: 0.8125rem;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .lease-meta-item {
+    display: inline-flex;
+    align-items: baseline;
+    gap: 5px;
+    white-space: nowrap;
+  }
+
+  .lease-meta-label {
+    color: var(--muted);
+  }
+
+  .lease-meta-val {
+    color: var(--text);
+  }
+
+  .lease-meta-val.overdue {
+    color: var(--overdue);
+    font-weight: 600;
+  }
+
+  /* ── Idle Service Row ────────────────────────────────────────────────── */
+  .idle-band {
+    border-top: 1px solid var(--divider);
+    padding: 7px 16px;
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+    font-size: 0.8125rem;
+  }
+
+  .idle-left {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    color: var(--text-2);
+    min-width: 0;
+  }
+
+  .idle-unit {
+    font-family: var(--font-mono);
+    color: var(--text);
+    font-weight: 500;
+  }
+
+  .idle-detail {
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* ── Inline Alerts ───────────────────────────────────────────────────── */
+  .alerts {
+    border-top: 1px solid var(--divider);
+    padding: 7px 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .alert {
+    padding: 5px 10px;
+    border-radius: 6px;
+    border-left: 3px solid var(--unleased);
+    background: var(--unleased-bg);
+    color: var(--text);
+    font-size: 0.8125rem;
+    line-height: 1.35;
+  }
+
+  .alert.critical {
+    border-left-color: var(--offline);
+    background: var(--offline-bg);
+  }
+
+  .alert.info {
+    border-left-color: var(--leased);
+    background: var(--leased-bg);
+  }
+
+  /* ── Process Table inside GPU Panel ──────────────────────────────────── */
+  .procs-section {
+    border-top: 1px solid var(--divider);
+  }
+
+  .procs-empty {
+    padding: 7px 16px 9px;
+    color: var(--muted);
+    font-size: 0.8125rem;
+  }
+
+  .procs-wrap {
+    overflow-x: auto;
+  }
+
+  table {
+    border-collapse: collapse;
+    width: 100%;
+    font-size: 0.875rem;
+  }
+
+  th {
+    text-align: left;
+    font-weight: 500;
+    color: var(--muted);
+    font-size: 0.8125rem;
+    padding: 7px 12px;
+    border-bottom: 1px solid var(--divider);
+    white-space: nowrap;
+  }
+
+  td {
+    padding: 8px 12px;
+    border-bottom: 1px solid var(--divider);
+    vertical-align: top;
+  }
+
+  .procs th {
+    padding: 5px 10px;
+  }
+
+  .procs td {
+    padding: 6px 10px;
+    font-size: 0.8125rem;
+  }
+
+  tbody tr:last-child td {
+    border-bottom: 0;
+  }
+
+  th.num, td.num {
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+
+  .procs th:first-child,
+  .procs td:first-child {
+    padding-left: 16px;
+  }
+
+  .procs th:last-child,
+  .procs td:last-child {
+    padding-right: 16px;
+  }
+
+  .procs tbody tr.clickable {
+    cursor: pointer;
+    transition: background-color 140ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .procs tbody tr.clickable:hover {
+    background: var(--surface-hover);
+  }
+
+  .proc-label {
+    font-weight: 500;
+    color: var(--text);
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    flex-wrap: wrap;
+    overflow-wrap: anywhere;
+  }
+
+  .proc-note {
+    font-size: 0.8125rem;
+    font-weight: 400;
+    color: var(--free);
+  }
+
+  .proc-note.warn {
+    color: var(--unleased);
+  }
+
+  .proc-caret {
+    color: var(--muted);
+    font-size: 0.75rem;
+    line-height: 1;
+    display: inline-block;
+    transition: transform 150ms cubic-bezier(0.22, 1, 0.36, 1),
+                color 150ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .procs tbody tr.clickable:hover .proc-caret {
+    color: var(--text);
+  }
+
+  .proc-caret.open {
+    transform: rotate(90deg);
+    color: var(--text-2);
+  }
+
+  .proc-sub {
+    color: var(--muted);
+    font-family: var(--font-mono);
+    font-size: 0.8125rem;
+    margin-top: 2px;
+    overflow-wrap: anywhere;
+  }
+
+  .proc-cmd-row td {
+    padding: 0 18px 10px;
+    border-bottom: 1px solid var(--divider);
+  }
+
+  .proc-cmd-box {
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 8px 10px;
+    font-family: var(--font-mono);
+    font-size: 0.8125rem;
+    color: var(--text-2);
+    overflow-wrap: anywhere;
+    line-height: 1.45;
+  }
+
+  /* ── Lower Sections (Queue & History) ────────────────────────────────── */
+  .section-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+    margin: 28px 0 10px;
+  }
+
+  .section-title {
+    display: flex;
+    align-items: baseline;
+    gap: 10px;
+  }
+
+  .section-head h2 {
+    margin: 0;
+    font-size: 1rem;
+    font-weight: 600;
+    letter-spacing: -0.015em;
+  }
+
+  .section-count {
+    color: var(--muted);
+    font-size: 0.8125rem;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .section-tools {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+    max-width: 100%;
+  }
+
+  #history-device-filter {
+    max-width: 100%;
+    overflow-x: auto;
+  }
+
+  .search-wrap {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+  }
+
+  .search-input {
+    appearance: none;
+    background: var(--surface);
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: 7px;
+    height: 30px;
+    padding: 0 28px 0 10px;
+    width: 220px;
+    font-family: var(--font-sans);
+    font-size: 0.8125rem;
+    transition: border-color 160ms cubic-bezier(0.22, 1, 0.36, 1),
+                background-color 160ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .search-input::placeholder {
+    color: var(--muted);
+  }
+
+  .search-input:hover {
+    border-color: var(--border-strong);
+  }
+
+  .search-clear {
+    position: absolute;
+    right: 6px;
+    appearance: none;
+    border: 0;
+    background: transparent;
+    color: var(--muted);
+    font-size: 0.875rem;
+    line-height: 1;
+    padding: 2px 4px;
+    cursor: pointer;
+    display: none;
+  }
+
+  .search-clear.visible {
+    display: inline-block;
+  }
+
+  .search-clear:hover {
+    color: var(--text);
+  }
+
+  .panel {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    box-shadow: var(--shadow-card);
+    overflow-x: auto;
+  }
+
+  .panel-empty {
+    padding: 14px 18px;
+    color: var(--muted);
+    font-size: 0.875rem;
+  }
+
+  .data-table th:first-child,
+  .data-table td:first-child {
+    padding-left: 18px;
+  }
+
+  .data-table th:last-child,
+  .data-table td:last-child {
+    padding-right: 18px;
+  }
+
+  .data-table tbody tr {
+    transition: background-color 140ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .data-table tbody tr:hover {
+    background: var(--surface-hover);
+  }
+
+  .holder-cell {
+    font-weight: 500;
+    color: var(--text);
+    overflow-wrap: anywhere;
+  }
+
+  .purpose-cell {
+    color: var(--text-2);
+    max-width: 52ch;
+    overflow-wrap: anywhere;
+  }
+
+  .sub-line {
+    color: var(--muted);
+    font-size: 0.8125rem;
+    margin-top: 2px;
+  }
+
+  .outcome {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-weight: 500;
+    white-space: nowrap;
+  }
+
+  .outcome.released { color: var(--text); }
+  .outcome.expired { color: var(--unleased); }
+  .outcome.cancelled { color: var(--text-2); }
+
+  /* ── Responsive ──────────────────────────────────────────────────────── */
+  @media (max-width: 900px) {
+    .overview {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+    .overview-cell:nth-child(3) {
+      border-left: 0;
+      border-top: 1px solid var(--divider);
+    }
+    .overview-cell:nth-child(4) {
+      border-top: 1px solid var(--divider);
+    }
+    .grid {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+
+  @media (max-width: 640px) {
+    .topbar-inner {
+      padding: 8px 14px;
+      gap: 10px;
+    }
+    .brand {
+      gap: 9px;
+    }
+    .brand h1 {
+      font-size: 1.125rem;
+    }
+    .server-name,
+    .updated,
+    #refresh-btn span {
+      display: none;
+    }
+    #refresh-btn {
+      padding: 0 8px;
+    }
+    .seg-control button {
+      padding: 3px 7px;
+    }
+    main {
+      padding: 12px 14px 36px;
+    }
+    .overview-cell {
+      padding: 9px 12px;
+    }
+    .gpu-head {
+      padding: 11px 14px 8px;
+    }
+    .telemetry {
+      grid-template-columns: minmax(0, 1fr);
+      gap: 10px;
+      padding: 0 14px 10px;
+    }
+    .lease-band,
+    .idle-band,
+    .alerts {
+      padding-left: 14px;
+      padding-right: 14px;
+    }
+    .procs th:first-child,
+    .procs td:first-child,
+    .data-table th:first-child,
+    .data-table td:first-child {
+      padding-left: 14px;
+    }
+    .procs th:last-child,
+    .procs td:last-child,
+    .data-table th:last-child,
+    .data-table td:last-child {
+      padding-right: 14px;
+    }
+    .search-input {
+      width: 100%;
+    }
+    .search-wrap {
+      width: 100%;
+    }
+    .section-tools {
+      width: 100%;
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.01ms !important;
+    }
+  }
 </style>
 </head>
 <body>
-<header>
-  <h1>GPU broker</h1>
-  <span class="sub" id="summary"></span>
-  <span class="sub" id="updated"></span>
-</header>
-<div id="error" role="alert"></div>
-<main>
-  <div class="legend">
-    <span><span class="badge free">✓ Free</span> no lease, nothing running</span>
-    <span><span class="badge leased">● Leased</span> an agent holds it</span>
-    <span><span class="badge shared">◐ Shared</span> agents share it, each with a memory budget</span>
-    <span><span class="badge unleased">⚠ Unleased use</span> processes with no lease</span>
-    <span><span class="badge offline">✕ Offline</span> host or GPU not responding</span>
+<header class="topbar">
+  <div class="topbar-inner">
+    <div class="brand">
+      <svg class="brand-mark" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+        <rect x="3" y="3" width="8" height="8" rx="2" fill="currentColor" opacity="0.92"/>
+        <rect x="13" y="3" width="8" height="8" rx="2" stroke="currentColor" stroke-width="1.75"/>
+        <rect x="3" y="13" width="8" height="8" rx="2" stroke="currentColor" stroke-width="1.75"/>
+        <rect x="13" y="13" width="8" height="8" rx="2" fill="currentColor" opacity="0.35"/>
+      </svg>
+      <h1>GPU broker</h1>
+      <span class="server-name" id="server-name"></span>
+    </div>
+    <div class="topbar-controls">
+      <span class="updated" id="updated"></span>
+      <button type="button" class="icon-btn" id="refresh-btn" title="Refresh now (R)">
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M13.5 8a5.5 5.5 0 1 1-1.35-3.62"/>
+          <path d="M13.5 2.75v2.75h-2.75"/>
+        </svg>
+        <span>Refresh</span>
+      </button>
+      <div class="seg-control" id="theme-toggle" role="group" aria-label="Color theme">
+        <button type="button" data-theme-val="auto" aria-pressed="true">Auto</button>
+        <button type="button" data-theme-val="light" aria-pressed="false">Light</button>
+        <button type="button" data-theme-val="dark" aria-pressed="false">Dark</button>
+      </div>
+    </div>
   </div>
-  <div class="grid" id="devices"></div>
-  <h2>Queue</h2>
-  <div class="wide" id="queue"></div>
-  <h2>Recent leases</h2>
-  <div class="wide" id="history"></div>
+</header>
+
+<main>
+  <div id="error" role="alert"></div>
+  <section class="overview" id="overview" aria-label="Fleet summary"></section>
+  <section class="grid" id="devices" aria-label="GPUs"></section>
+
+  <div class="section-head">
+    <div class="section-title">
+      <h2>Queue</h2>
+      <span class="section-count" id="queue-count"></span>
+    </div>
+  </div>
+  <div class="panel" id="queue"></div>
+
+  <div class="section-head">
+    <div class="section-title">
+      <h2>Recent leases</h2>
+      <span class="section-count" id="history-count"></span>
+    </div>
+    <div class="section-tools">
+      <div class="seg-control" id="history-device-filter" role="group" aria-label="Filter recent leases by device"></div>
+      <div class="search-wrap">
+        <input type="search" class="search-input" id="history-search" placeholder="Filter holder or purpose..." aria-label="Filter recent leases">
+        <button type="button" class="search-clear" id="history-clear" aria-label="Clear filter">&times;</button>
+      </div>
+    </div>
+  </div>
+  <div class="panel" id="history"></div>
 </main>
+
 <script>
 "use strict";
 const $ = (id) => document.getElementById(id);
+
+const uiState = {
+  lastData: null,
+  expandedProcs: new Set(),
+  historyDevice: "all",
+  historyQuery: "",
+  copiedTimer: null,
+};
 
 function h(tag, attrs, ...kids) {
   const el = document.createElement(tag);
   for (const [k, v] of Object.entries(attrs || {})) {
     if (v == null || v === false) continue;
-    if (k === "class") el.className = v; else el.setAttribute(k, v);
+    if (k === "class") el.className = v;
+    else if (k.startsWith("on") && typeof v === "function") el.addEventListener(k.slice(2), v);
+    else el.setAttribute(k, v);
   }
   for (const kid of kids.flat()) {
     if (kid == null || kid === false) continue;
@@ -109,13 +1241,22 @@ function h(tag, attrs, ...kids) {
   return el;
 }
 
-const clock = (ts) => ts ? new Date(ts * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) : "—";
+const clock = (ts) => ts
+  ? new Date(ts * 1000).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit", hour12: true })
+  : "-";
+
+const clockSec = (d) => d.toLocaleTimeString("en-US", {
+  hour: "numeric", minute: "2-digit", second: "2-digit", hour12: true,
+});
+
 function dayClock(ts) {
-  if (!ts) return "—";
-  const d = new Date(ts * 1000), today = new Date();
+  if (!ts) return "-";
+  const d = new Date(ts * 1000);
+  const today = new Date();
   if (d.toDateString() === today.toDateString()) return clock(ts);
-  return d.toLocaleDateString([], { month: "short", day: "numeric" }) + " " + clock(ts);
+  return d.toLocaleDateString("en-US", { month: "short", day: "numeric" }) + " · " + clock(ts);
 }
+
 function dur(s) {
   s = Math.max(0, Math.round(s));
   if (s < 60) return s + "s";
@@ -125,163 +1266,589 @@ function dur(s) {
   if (hrs < 48) return hrs + "h " + (m % 60) + "m";
   return Math.floor(hrs / 24) + "d " + (hrs % 24) + "h";
 }
-const gb = (mb) => mb == null ? "?" : (mb / 1024).toFixed(1);
 
-function meter(label, value, pct) {
-  const p = pct == null ? 0 : Math.min(100, Math.max(0, pct));
-  return h("div", {},
-    h("div", { class: "meter-label" }, h("span", {}, label), h("b", {}, value)),
-    h("div", { class: "meter", role: "meter", "aria-label": label, "aria-valuemin": 0,
-               "aria-valuemax": 100, "aria-valuenow": Math.round(p) },
-      h("div", { style: `width:${p}%` })));
+const gb = (mb) => mb == null ? "?" : (mb / 1024).toFixed(1);
+const fmtGb = (val) => val == null ? "?" : (Number.isInteger(val) ? String(val) : val.toFixed(1));
+
+function copyButton(id) {
+  return h("button", {
+    type: "button",
+    class: "copy-id",
+    title: "Copy lease ID " + id,
+    onclick: (e) => {
+      e.stopPropagation();
+      const btn = e.currentTarget;
+      const done = () => {
+        btn.textContent = "Copied";
+        btn.classList.add("copied");
+        setTimeout(() => {
+          btn.textContent = id;
+          btn.classList.remove("copied");
+        }, 1200);
+      };
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(id).then(done).catch(done);
+      } else {
+        done();
+      }
+    },
+  }, id);
 }
 
-const BADGE = {
-  free: ["✓", "Free"], leased: ["●", "Leased"], shared: ["◐", "Shared"], unleased: ["⚠", "Unleased use"],
-  offline: ["✕", "Offline"],
+const STATUS_TEXT = {
+  free: "Free",
+  leased: "Leased",
+  shared: "Shared",
+  unleased: "Unleased use",
+  offline: "Offline",
 };
 
+function renderOverview(s) {
+  const devs = s.devices || [];
+  const total = devs.length;
+  const byStatus = { free: 0, leased: 0, shared: 0, unleased: 0, offline: 0 };
+  let totalMemMb = 0;
+  let usedMemMb = 0;
+  let idleMemMb = 0;
+  let totalPower = 0;
+  let hasPower = false;
+  let maxTemp = null;
+
+  for (const d of devs) {
+    if (byStatus[d.status] != null) byStatus[d.status]++;
+    if (d.mem_total_mb != null) totalMemMb += d.mem_total_mb;
+    if (d.mem_used_mb != null) usedMemMb += d.mem_used_mb;
+    for (const p of d.processes || []) {
+      if (p.idle_service && p.mem_mb != null) idleMemMb += p.mem_mb;
+    }
+    if (d.online && d.power_w != null) {
+      totalPower += d.power_w;
+      hasPower = true;
+    }
+    if (d.online && d.temp_c != null) {
+      maxTemp = maxTemp == null ? d.temp_c : Math.max(maxTemp, d.temp_c);
+    }
+  }
+
+  const OVERVIEW_STATUS = {
+    free: "free",
+    leased: "leased",
+    shared: "shared",
+    unleased: "unleased",
+    offline: "offline",
+  };
+  const breakdown = [];
+  for (const key of ["free", "leased", "shared", "unleased", "offline"]) {
+    if (byStatus[key] > 0) {
+      breakdown.push(h("span", { class: "state-count" },
+        h("span", { class: "dot " + key }),
+        `${byStatus[key]} ${OVERVIEW_STATUS[key]}`));
+    }
+  }
+
+  const availCell = h("div", { class: "overview-cell" },
+    h("div", { class: "overview-top" },
+      h("div", { class: "overview-label" }, "Fleet status"),
+      h("div", { class: "overview-value" }, `${byStatus.free} / ${total} free`)),
+    h("div", { class: "state-counts" }, breakdown));
+
+  const memSub = idleMemMb > 100
+    ? `${gb(idleMemMb)} GB idle services (reclaimable)`
+    : (totalMemMb > 0 ? `${gb(Math.max(0, totalMemMb - usedMemMb))} GB available across hosts` : "Waiting for telemetry");
+
+  const memCell = h("div", { class: "overview-cell" },
+    h("div", { class: "overview-top" },
+      h("div", { class: "overview-label" }, "Memory"),
+      h("div", { class: "overview-value" },
+        totalMemMb > 0 ? `${gb(usedMemMb)} / ${gb(totalMemMb)} GB` : "-")),
+    h("div", { class: "overview-sub" }, memSub));
+
+  const powerCell = h("div", { class: "overview-cell" },
+    h("div", { class: "overview-top" },
+      h("div", { class: "overview-label" }, "Power"),
+      h("div", { class: "overview-value" }, hasPower ? `${Math.round(totalPower)} W` : "-")),
+    h("div", { class: "overview-sub" },
+      maxTemp != null ? `Peak temperature ${Math.round(maxTemp)}°C` : "No thermal readings"));
+
+  const qLen = (s.queue || []).length;
+  const activeLeases = devs.reduce((acc, d) => acc + (d.leases ? d.leases.length : 0), 0);
+  const queueCell = h("div", { class: "overview-cell" },
+    h("div", { class: "overview-top" },
+      h("div", { class: "overview-label" }, "Active work"),
+      h("div", { class: "overview-value" },
+        `${activeLeases} lease${activeLeases === 1 ? "" : "s"}`)),
+    h("div", { class: "overview-sub" },
+      qLen > 0 ? `${qLen} waiting in queue` : "Queue is empty"));
+
+  $("overview").replaceChildren(availCell, memCell, powerCell, queueCell);
+}
+
 function deviceCard(d, now) {
-  const [icon, text] = BADGE[d.status] || ["?", d.status];
-  const badges = [h("span", { class: "badge " + d.status }, icon + " " + text)];
-  if (d.leases.some((l) => l.overdue)) badges.push(h("span", { class: "badge overdue" }, "⏱ Past ETA"));
-  const head = h("div", { class: "row" },
-    h("div", {}, h("div", { class: "name" }, d.name), h("div", { class: "meta" },
-      (d.id === d.host ? d.id : `${d.id} · ${d.host}`) + ` · ${d.memory_gb} GB` + (d.unified_memory ? " unified" : ""))),
-    h("div", {}, badges));
-
-  const parts = [head];
-  if (d.status === "offline") {
-    parts.push(h("div", { class: "meta" }, (d.error || "no data yet") +
-      (d.last_seen ? ` · last seen ${dayClock(d.last_seen)}` : "")));
+  const statusText = STATUS_TEXT[d.status] || d.status;
+  const statusItems = [
+    h("span", { class: "status-label " + d.status },
+      h("span", { class: "dot " + d.status }),
+      statusText),
+  ];
+  if ((d.leases || []).some((l) => l.overdue)) {
+    statusItems.unshift(h("span", { class: "status-label overdue" },
+      h("span", { class: "dot overdue" }),
+      "Past ETA"));
   }
+
+  const specParts = [h("span", { class: "mono" }, d.id)];
+  if (d.host && d.host !== d.id) {
+    specParts.push(h("span", { class: "sep" }, "·"), h("span", {}, d.host));
+  }
+  specParts.push(h("span", { class: "sep" }, "·"),
+    h("span", {}, `${d.memory_gb} GB${d.unified_memory ? " unified" : ""}`));
+
+  const parts = [
+    h("div", { class: "gpu-head" },
+      h("div", { class: "gpu-identity" },
+        h("h3", { class: "gpu-name" }, d.name),
+        h("div", { class: "gpu-spec" }, specParts)),
+      h("div", { class: "status-group" }, statusItems)),
+  ];
+
+  // Telemetry block
   if (d.mem_total_mb != null || d.util_pct != null) {
-    const extra = [d.temp_c != null ? `${d.temp_c}°C` : null, d.power_w != null ? `${Math.round(d.power_w)} W` : null]
-      .filter(Boolean).join(" · ");
-    parts.push(meter("GPU utilization" + (extra ? " · " + extra : ""),
-      d.util_pct == null ? "?" : d.util_pct + "%", d.util_pct));
-    const memPct = d.mem_total_mb ? 100 * d.mem_used_mb / d.mem_total_mb : null;
-    parts.push(meter(d.unified_memory ? "Memory (shared with the OS)" : "Memory",
-      `${gb(d.mem_used_mb)} / ${gb(d.mem_total_mb)} GB`, memPct));
+    const envBits = [
+      d.temp_c != null ? `${Math.round(d.temp_c)}°C` : null,
+      d.power_w != null ? `${Math.round(d.power_w)} W` : null,
+    ].filter(Boolean).join(" · ");
+
+    const utilPct = d.util_pct == null ? 0 : Math.min(100, Math.max(0, d.util_pct));
+    const computeBlock = h("div", {},
+      h("div", { class: "metric-row" },
+        h("span", { class: "metric-name" }, "Compute"),
+        h("span", { class: "metric-readout" },
+          h("span", { class: "metric-val" }, d.util_pct == null ? "?" : `${Math.round(d.util_pct)}%`))),
+      h("div", {
+        class: "bar",
+        role: "meter",
+        "aria-label": "GPU utilization",
+        "aria-valuemin": 0,
+        "aria-valuemax": 100,
+        "aria-valuenow": Math.round(utilPct),
+      }, h("div", { class: "bar-fill active", style: `width:${utilPct}%` })),
+      envBits ? h("div", { class: "metric-caption" }, h("span", { class: "mono" }, envBits)) : null);
+
+    // Segmented memory bar: separate non-idle usage from reclaimable idle-service usage
+    const totalMb = d.mem_total_mb || 0;
+    const usedMb = d.mem_used_mb || 0;
+    const idleMbRaw = (d.processes || [])
+      .filter((p) => p.idle_service && p.mem_mb != null)
+      .reduce((acc, p) => acc + p.mem_mb, 0);
+    const idleMb = Math.min(usedMb, idleMbRaw);
+    const activeMb = Math.max(0, usedMb - idleMb);
+
+    const activePct = totalMb > 0 ? Math.min(100, (100 * activeMb) / totalMb) : 0;
+    const idlePct = totalMb > 0 ? Math.min(100 - activePct, (100 * idleMb) / totalMb) : 0;
+    const totalPct = Math.round(activePct + idlePct);
+
+    const reservedMarker = (d.reserved_gb > 0 && totalMb > 0)
+      ? h("div", {
+          class: "bar-marker",
+          style: `left:${Math.min(100, (100 * d.reserved_gb * 1024) / totalMb)}%`,
+          title: `${fmtGb(d.reserved_gb)} GB reserved by shared leases`,
+        })
+      : null;
+
+    const capLeft = [];
+    if (d.shared_room_gb != null && d.status !== "offline") {
+      if (d.reserved_gb > 0) {
+        capLeft.push(`${fmtGb(d.reserved_gb)} GB reserved · `);
+      }
+      capLeft.push(d.shared_room_gb >= 1
+        ? `${fmtGb(d.shared_room_gb)} GB shared room`
+        : "No shared room left");
+    }
+
+    const capRight = idleMb > 50
+      ? h("span", { class: "reclaim-note" }, `${gb(idleMb)} GB reclaimable`)
+      : null;
+
+    const memBlock = h("div", {},
+      h("div", { class: "metric-row" },
+        h("span", { class: "metric-name" }, d.unified_memory ? "Unified memory" : "Memory"),
+        h("span", { class: "metric-readout" },
+          h("span", { class: "metric-val" }, `${gb(d.mem_used_mb)} / ${gb(d.mem_total_mb)} GB`))),
+      h("div", {
+        class: "bar",
+        role: "meter",
+        "aria-label": "Memory usage",
+        "aria-valuemin": 0,
+        "aria-valuemax": 100,
+        "aria-valuenow": totalPct,
+      },
+        h("div", { class: "bar-fill active", style: `width:${activePct}%` }),
+        idlePct > 0.2 ? h("div", {
+          class: "bar-fill idle",
+          style: `width:${idlePct}%`,
+          title: `${gb(idleMb)} GB held by idle service (stops on lease)`,
+        }) : null,
+        reservedMarker),
+      (capLeft.length || capRight)
+        ? h("div", { class: "metric-caption" },
+            h("span", {}, capLeft.join("")),
+            capRight)
+        : null);
+
+    parts.push(h("div", { class: "telemetry" }, computeBlock, memBlock));
   }
 
-  for (const l of d.leases) {
-    const eta = l.eta ? `${clock(l.eta)} (${l.eta > now ? "in " + dur(l.eta - now) : dur(now - l.eta) + " ago"})` : "not given";
-    parts.push(h("dl", { class: "lease" },
-      h("dt", {}, "Holder"), h("dd", {}, l.holder),
-      h("dt", {}, "Purpose"), h("dd", {}, l.purpose),
-      ...(l.shared ? [h("dt", {}, "Memory"), h("dd", {}, `up to ${l.mem_gb} GB (shared lease)`)] : []),
-      h("dt", {}, "Since"), h("dd", {}, `${dayClock(l.granted_at)} (${dur(now - l.granted_at)})`),
-      h("dt", {}, "ETA"), h("dd", {}, eta),
-      h("dt", {}, "Heartbeat"), h("dd", {}, `expires in ${dur(l.expires_at - now)} unless renewed`),
-      h("dt", {}, "Lease"), h("dd", {}, l.id)));
+  // Active leases
+  for (const l of d.leases || []) {
+    const etaText = l.eta
+      ? `${clock(l.eta)} (${l.eta > now ? "in " + dur(l.eta - now) : dur(now - l.eta) + " ago"})`
+      : "Not set";
+    parts.push(h("div", { class: "lease-band" },
+      h("div", { class: "lease-top" },
+        h("span", { class: "lease-holder" }, l.holder),
+        h("span", { class: "lease-right" },
+          l.shared ? h("span", { class: "lease-budget" }, `Shared · ${fmtGb(l.mem_gb)} GB`) : null,
+          copyButton(l.id))),
+      h("div", { class: "lease-purpose" }, l.purpose),
+      h("div", { class: "lease-meta" },
+        h("span", { class: "lease-meta-item" },
+          h("span", { class: "lease-meta-label" }, "Started"),
+          h("span", { class: "lease-meta-val" }, `${dayClock(l.granted_at)} (${dur(now - l.granted_at)})`)),
+        h("span", { class: "lease-meta-item" },
+          h("span", { class: "lease-meta-label" }, "ETA"),
+          h("span", { class: "lease-meta-val" + (l.overdue ? " overdue" : "") }, etaText)),
+        h("span", { class: "lease-meta-item" },
+          h("span", { class: "lease-meta-label" }, "TTL"),
+          h("span", { class: "lease-meta-val" }, dur(l.expires_at - now))))));
   }
-  if (d.shared_room_gb != null && d.status !== "offline") {
-    parts.push(h("div", { class: "meta" }, d.shared_room_gb >= 1
-      ? `Room for ${d.shared_room_gb} GB of shared leases`
-      : "No room left for shared leases"));
-  }
+
+  // Idle service row
   if (d.idle_service) {
     const s = d.idle_service;
     let detail = s.state;
-    if (s.state === "running" || s.state === "starting") detail = `${s.state} · stops automatically on lease`;
-    else if (s.state === "stopping") detail = "stopping for lease…";
-    else if (d.leases.length) detail = `${s.state} while leased`;
-    else if (d.unleased) detail = "paused · unleased GPU use";
-    else if (s.start_in_s) detail = `${s.state} · starts in ${dur(s.start_in_s)}`;
-    parts.push(h("div", { class: "meta" }, `Idle service: ${s.unit} (${detail})`));
-    if (s.error) {
-      parts.push(h("div", { class: "warn-line" }, `⚠ Idle service ${s.unit}: ${s.error}`));
+    let dotClass = "muted";
+    if (s.state === "running" || s.state === "starting") {
+      detail = `${s.state} · stops on lease`;
+      dotClass = "free";
+    } else if (s.state === "stopping") {
+      detail = "stopping for lease...";
+      dotClass = "unleased";
+    } else if (d.leases && d.leases.length) {
+      detail = `${s.state} while leased`;
+    } else if (d.unleased) {
+      detail = "paused · unleased GPU use";
+      dotClass = "unleased";
+    } else if (s.start_in_s) {
+      detail = `${s.state} · starts in ${dur(s.start_in_s)}`;
+    } else if (s.state === "failed") {
+      dotClass = "offline";
     }
+    parts.push(h("div", { class: "idle-band" },
+      h("span", { class: "idle-left" },
+        h("span", { class: "dot " + dotClass }),
+        "Idle service ",
+        h("span", { class: "idle-unit" }, s.unit)),
+      h("span", { class: "idle-detail" }, detail)));
+  }
+
+  // Alerts
+  const alertItems = [];
+  if (d.status === "offline") {
+    alertItems.push(h("div", { class: "alert critical" },
+      (d.error || "Host or GPU not responding") +
+      (d.last_seen ? ` · last seen ${dayClock(d.last_seen)}` : "")));
+  }
+  if (d.idle_service && d.idle_service.error) {
+    alertItems.push(h("div", { class: "alert" },
+      `Idle service ${d.idle_service.unit}: ${d.idle_service.error}`));
   }
   if (d.over_reserved_gb) {
-    parts.push(h("div", { class: "warn-line" },
-      `⚠ Jobs started since the first shared lease use ${d.over_reserved_gb} GB more than the shared leases asked for.`));
+    alertItems.push(h("div", { class: "alert" },
+      `Jobs started since the first shared lease use ${d.over_reserved_gb} GB more than reserved.`));
   }
   if (d.unleased) {
-    parts.push(h("div", { class: "warn-line" }, "⚠ Processes are using this GPU without a lease."));
+    alertItems.push(h("div", { class: "alert" },
+      "Processes are using this GPU without a lease."));
   }
-  const before = d.processes.filter((p) => p.before_lease).length;
-  if (before) {
-    parts.push(h("div", { class: "warn-line" },
-      `⚠ ${before} process${before > 1 ? "es" : ""} started before ` +
+  const beforeCount = (d.processes || []).filter((p) => p.before_lease).length;
+  if (beforeCount) {
+    alertItems.push(h("div", { class: "alert" },
+      `${beforeCount} process${beforeCount > 1 ? "es" : ""} started before ` +
       (d.leases.length > 1 ? "these leases, so not the holders'." : "this lease, so not the holder's.")));
   }
   if (d.waiting) {
-    parts.push(h("div", { class: "meta" }, `${d.waiting} queued request${d.waiting > 1 ? "s" : ""} can use this device`));
+    alertItems.push(h("div", { class: "alert info" },
+      `${d.waiting} queued request${d.waiting > 1 ? "s" : ""} waiting for this device.`));
+  }
+  if (alertItems.length) {
+    parts.push(h("div", { class: "alerts" }, alertItems));
   }
 
-  if (d.processes.length) {
-    parts.push(h("table", { class: "procs" },
-      h("thead", {}, h("tr", {}, h("th", {}, "Process"), h("th", {}, "User"), h("th", {}, "Memory"), h("th", {}, "Running"))),
-      h("tbody", {}, d.processes.map((p) => h("tr", { title: p.cmd || p.name },
-        h("td", {}, p.label, h("div", { class: "cmd" }, `pid ${p.pid} · ${p.name}` + (p.cwd ? ` · ${p.cwd}` : "") +
-          (p.idle_service ? " · idle service" : "") +
-          (p.before_lease ? (d.leases.length > 1 ? " · started before these leases" : " · started before the lease") : ""))),
-        h("td", {}, p.user || "?"),
-        h("td", { class: "num" }, p.mem_mb == null ? "?" : gb(p.mem_mb) + " GB"),
-        h("td", { class: "num" }, p.elapsed_s == null ? "?" : dur(p.elapsed_s)))))));
+  // Processes
+  const procs = d.processes || [];
+  if (procs.length) {
+    const rows = [];
+    for (const p of procs) {
+      const key = `${d.id}:${p.pid}`;
+      const hasCmd = Boolean(p.cmd && p.cmd !== p.name);
+      const expanded = uiState.expandedProcs.has(key);
+
+      const subBits = [`pid ${p.pid}`, p.name];
+      if (p.cwd) subBits.push(p.cwd);
+
+      const labelKids = [];
+      if (hasCmd) {
+        labelKids.push(h("span", { class: "proc-caret" + (expanded ? " open" : ""), "aria-hidden": "true" }, "▸"));
+      }
+      labelKids.push(h("span", {}, p.label));
+      if (p.idle_service) labelKids.push(h("span", { class: "proc-note" }, "idle service"));
+      if (p.before_lease) {
+        labelKids.push(h("span", { class: "proc-note warn" },
+          d.leases.length > 1 ? "before leases" : "before lease"));
+      }
+
+      const rowAttrs = {};
+      if (hasCmd) {
+        rowAttrs.class = "clickable";
+        rowAttrs.title = "Click to inspect command line";
+        rowAttrs.onclick = () => {
+          if (uiState.expandedProcs.has(key)) uiState.expandedProcs.delete(key);
+          else uiState.expandedProcs.add(key);
+          if (uiState.lastData) render(uiState.lastData);
+        };
+      }
+
+      rows.push(h("tr", rowAttrs,
+        h("td", {},
+          h("div", { class: "proc-label" }, labelKids),
+          h("div", { class: "proc-sub" }, subBits.join(" · "))),
+        h("td", { class: "mono" }, p.user || "?"),
+        h("td", { class: "num mono" }, p.mem_mb == null ? "?" : gb(p.mem_mb) + " GB"),
+        h("td", { class: "num mono" }, p.elapsed_s == null ? "?" : dur(p.elapsed_s))));
+
+      if (hasCmd && expanded) {
+        rows.push(h("tr", { class: "proc-cmd-row" },
+          h("td", { colspan: "4" },
+            h("div", { class: "proc-cmd-box" }, p.cmd))));
+      }
+    }
+
+    parts.push(h("div", { class: "procs-section" },
+      h("div", { class: "procs-wrap" },
+        h("table", { class: "procs" },
+          h("thead", {},
+            h("tr", {},
+              h("th", {}, "Process"),
+              h("th", {}, "User"),
+              h("th", { class: "num" }, "Memory"),
+              h("th", { class: "num" }, "Uptime"))),
+          h("tbody", {}, rows)))));
   } else if (d.status !== "offline") {
-    parts.push(h("div", { class: "empty" }, "No GPU processes"));
+    parts.push(h("div", { class: "procs-section" },
+      h("div", { class: "procs-empty" }, "No active GPU processes")));
   }
-  return h("section", { class: "card " + d.status, "aria-label": d.name }, parts);
+
+  return h("section", { class: "gpu " + d.status, "aria-label": d.name }, parts);
 }
 
-function queueTable(queue, now) {
-  if (!queue.length) return h("div", { class: "empty" }, "Nobody is waiting.");
-  return h("table", {},
-    h("thead", {}, h("tr", {}, ["#", "Holder", "Wants", "Purpose", "Waiting", "ETA asked", "Expires", "Id"].map((t) => h("th", {}, t)))),
-    h("tbody", {}, queue.map((q, i) => h("tr", {},
-      h("td", { class: "num" }, i + 1),
-      h("td", {}, q.holder),
-      h("td", {}, q.device_selector + (q.min_mem_gb ? ` · ≥ ${q.min_mem_gb} GB` : "") +
-        (q.shared ? ` · shared, ${q.mem_gb} GB` : "")),
-      h("td", {}, q.purpose),
-      h("td", { class: "num" }, `since ${clock(q.created_at)} (${dur(now - q.created_at)})`),
-      h("td", { class: "num" }, q.eta_minutes_requested ? dur(q.eta_minutes_requested * 60) : "—"),
-      h("td", { class: "num" }, "in " + dur(q.expires_at - now)),
-      h("td", { class: "num" }, q.id)))));
+function renderQueue(queue, now) {
+  $("queue-count").textContent = queue.length ? `${queue.length} waiting` : "Empty";
+  if (!queue.length) {
+    $("queue").replaceChildren(h("div", { class: "panel-empty" }, "No requests waiting in queue."));
+    return;
+  }
+  const table = h("table", { class: "data-table" },
+    h("thead", {}, h("tr", {},
+      h("th", { class: "num" }, "#"),
+      h("th", {}, "Holder"),
+      h("th", {}, "Target"),
+      h("th", {}, "Purpose"),
+      h("th", { class: "num" }, "Waiting"),
+      h("th", { class: "num" }, "ETA asked"),
+      h("th", { class: "num" }, "Expires"),
+      h("th", { class: "num" }, "Lease ID"))),
+    h("tbody", {}, queue.map((q, i) => {
+      const targetBits = [q.device_selector];
+      if (q.min_mem_gb) targetBits.push(`>= ${fmtGb(q.min_mem_gb)} GB`);
+      if (q.shared) targetBits.push(`shared ${fmtGb(q.mem_gb)} GB`);
+      return h("tr", {},
+        h("td", { class: "num mono" }, String(i + 1)),
+        h("td", { class: "holder-cell" }, q.holder),
+        h("td", { class: "mono" }, targetBits.join(" · ")),
+        h("td", { class: "purpose-cell" }, q.purpose),
+        h("td", { class: "num" }, `${clock(q.created_at)} (${dur(now - q.created_at)})`),
+        h("td", { class: "num mono" }, q.eta_minutes_requested ? dur(q.eta_minutes_requested * 60) : "-"),
+        h("td", { class: "num mono" }, "in " + dur(q.expires_at - now)),
+        h("td", { class: "num" }, copyButton(q.id)));
+    })));
+  $("queue").replaceChildren(table);
 }
 
-function historyTable(rows) {
-  if (!rows.length) return h("div", { class: "empty" }, "No finished leases yet.");
-  return h("table", {},
-    h("thead", {}, h("tr", {}, ["Ended", "Device", "Holder", "Purpose", "Held for", "How it ended"].map((t) => h("th", {}, t)))),
-    h("tbody", {}, rows.map((r) => h("tr", {},
-      h("td", { class: "num" }, dayClock(r.ended_at)),
-      h("td", {}, r.device || "(never granted)"),
-      h("td", {}, r.holder),
-      h("td", {}, r.purpose),
-      h("td", { class: "num" }, r.granted_at ? dur(r.ended_at - r.granted_at) : "—"),
-      h("td", {}, `${r.state}: ${r.end_reason || ""}`)))));
+function renderHistoryControls(devices) {
+  const filterEl = $("history-device-filter");
+  const ids = ["all", ...devices.map((d) => d.id)];
+  if (!ids.includes(uiState.historyDevice)) uiState.historyDevice = "all";
+
+  filterEl.replaceChildren(...ids.map((id) => h("button", {
+    type: "button",
+    "aria-pressed": String(uiState.historyDevice === id),
+    onclick: () => {
+      uiState.historyDevice = id;
+      if (uiState.lastData) renderHistory(uiState.lastData.history || [], uiState.lastData.devices || []);
+    },
+  }, id === "all" ? "All" : id)));
 }
 
-async function refresh() {
+function renderHistory(rows, devices) {
+  renderHistoryControls(devices);
+  const query = uiState.historyQuery.trim().toLowerCase();
+  const filtered = rows.filter((r) => {
+    if (uiState.historyDevice !== "all" && r.device !== uiState.historyDevice) return false;
+    if (query) {
+      const hay = `${r.holder || ""} ${r.purpose || ""} ${r.device || ""} ${r.id || ""} ${r.state || ""}`.toLowerCase();
+      if (!hay.includes(query)) return false;
+    }
+    return true;
+  });
+
+  $("history-count").textContent = filtered.length === rows.length
+    ? `${rows.length} recent`
+    : `${filtered.length} of ${rows.length}`;
+
+  if (!rows.length) {
+    $("history").replaceChildren(h("div", { class: "panel-empty" }, "No finished leases yet."));
+    return;
+  }
+  if (!filtered.length) {
+    $("history").replaceChildren(h("div", { class: "panel-empty" }, "No leases match the current filter."));
+    return;
+  }
+
+  const outcomeDot = (st) => st === "released" ? "free" : (st === "expired" ? "unleased" : "muted");
+  const outcomeName = (st) => st ? st.charAt(0).toUpperCase() + st.slice(1) : "Ended";
+
+  const table = h("table", { class: "data-table" },
+    h("thead", {}, h("tr", {},
+      h("th", {}, "Ended"),
+      h("th", {}, "Device"),
+      h("th", {}, "Holder"),
+      h("th", {}, "Purpose"),
+      h("th", { class: "num" }, "Held for"),
+      h("th", {}, "Outcome"))),
+    h("tbody", {}, filtered.map((r) => {
+      const showReason = r.end_reason && r.end_reason !== "released by holder";
+      const purposeKids = [h("div", {}, r.purpose)];
+      if (r.shared && r.mem_gb != null) {
+        purposeKids.push(h("div", { class: "sub-line mono" }, `Shared · ${fmtGb(r.mem_gb)} GB`));
+      }
+      return h("tr", {},
+        h("td", { class: "mono", style: "white-space:nowrap" }, dayClock(r.ended_at)),
+        h("td", { class: "mono", style: "white-space:nowrap" }, r.device || "(never granted)"),
+        h("td", {},
+          h("div", { class: "holder-cell" }, r.holder),
+          h("div", { class: "sub-line" }, copyButton(r.id))),
+        h("td", { class: "purpose-cell" }, purposeKids),
+        h("td", { class: "num mono" }, r.granted_at ? dur(r.ended_at - r.granted_at) : "-"),
+        h("td", {},
+          h("div", { class: "outcome " + (r.state || "") },
+            h("span", { class: "dot " + outcomeDot(r.state) }),
+            outcomeName(r.state)),
+          showReason ? h("div", { class: "sub-line" }, r.end_reason) : null));
+    })));
+  $("history").replaceChildren(table);
+}
+
+function render(s) {
+  uiState.lastData = s;
+  const now = s.now;
+  const devs = s.devices || [];
+  $("server-name").textContent = s.server || "";
+  renderOverview(s);
+
+  const grid = $("devices");
+  grid.dataset.count = String(devs.length);
+  grid.replaceChildren(...devs.map((d) => deviceCard(d, now)));
+
+  renderQueue(s.queue || [], now);
+  renderHistory(s.history || [], devs);
+
+  const freeCount = devs.filter((d) => d.status === "free").length;
+  document.title = `GPU broker (${freeCount} free)`;
+}
+
+async function refresh(manual) {
+  const btn = $("refresh-btn");
+  if (manual) btn.classList.add("spinning");
   try {
     const res = await fetch("api/state", { cache: "no-store" });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const s = await res.json();
-    const now = s.now;
-    $("devices").replaceChildren(...s.devices.map((d) => deviceCard(d, now)));
-    $("queue").replaceChildren(queueTable(s.queue, now));
-    $("history").replaceChildren(historyTable(s.history));
-    const count = (st) => s.devices.filter((d) => d.status === st).length;
-    const bits = [`${count("free")} free`, `${count("leased")} leased`];
-    if (count("shared")) bits.push(`${count("shared")} shared`);
-    if (count("unleased")) bits.push(`${count("unleased")} with unleased use`);
-    if (count("offline")) bits.push(`${count("offline")} offline`);
-    bits.push(`${s.queue.length} queued`);
-    $("summary").textContent = `${s.server} · ` + bits.join(" · ");
-    $("updated").textContent = "updated " + new Date().toLocaleTimeString([], { hour: "numeric", minute: "2-digit", second: "2-digit" });
-    document.title = `GPU broker (${count("free")} free)`;
+    render(s);
+    $("updated").textContent = "Updated " + clockSec(new Date());
     $("error").style.display = "none";
   } catch (e) {
-    $("error").textContent = "Cannot load broker state: " + e.message + ". Retrying…";
+    $("error").textContent = "Cannot load broker state: " + e.message + ". Retrying...";
     $("error").style.display = "block";
+  } finally {
+    if (manual) setTimeout(() => btn.classList.remove("spinning"), 300);
   }
 }
-refresh();
-setInterval(refresh, 5000);
+
+// Theme toggle wiring
+(function initTheme() {
+  const buttons = Array.from(document.querySelectorAll("#theme-toggle button"));
+  const current = () => document.documentElement.dataset.theme || "auto";
+  const sync = () => {
+    const cur = current();
+    for (const b of buttons) {
+      b.setAttribute("aria-pressed", String(b.dataset.themeVal === cur));
+    }
+  };
+  for (const b of buttons) {
+    b.addEventListener("click", () => {
+      const val = b.dataset.themeVal;
+      if (val === "auto") {
+        delete document.documentElement.dataset.theme;
+        try { localStorage.removeItem("gpu-broker-theme"); } catch (_) {}
+      } else {
+        document.documentElement.dataset.theme = val;
+        try { localStorage.setItem("gpu-broker-theme", val); } catch (_) {}
+      }
+      sync();
+    });
+  }
+  sync();
+})();
+
+// History search wiring
+const searchInput = $("history-search");
+const clearBtn = $("history-clear");
+searchInput.addEventListener("input", () => {
+  uiState.historyQuery = searchInput.value;
+  clearBtn.classList.toggle("visible", searchInput.value.length > 0);
+  if (uiState.lastData) renderHistory(uiState.lastData.history || [], uiState.lastData.devices || []);
+});
+clearBtn.addEventListener("click", () => {
+  searchInput.value = "";
+  uiState.historyQuery = "";
+  clearBtn.classList.remove("visible");
+  searchInput.focus();
+  if (uiState.lastData) renderHistory(uiState.lastData.history || [], uiState.lastData.devices || []);
+});
+
+$("refresh-btn").addEventListener("click", () => refresh(true));
+document.addEventListener("keydown", (e) => {
+  if (e.key === "r" && !e.metaKey && !e.ctrlKey && !e.altKey) {
+    const tag = (document.activeElement && document.activeElement.tagName) || "";
+    if (tag !== "INPUT" && tag !== "TEXTAREA") {
+      e.preventDefault();
+      refresh(true);
+    }
+  }
+});
+
+refresh(false);
+setInterval(() => refresh(false), 5000);
 </script>
 </body>
 </html>
