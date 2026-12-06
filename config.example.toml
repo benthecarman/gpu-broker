@@ -72,11 +72,11 @@ start_delay_seconds = 300
 stop_timeout_seconds = 300
 
 [[devices]]
-id = "rtx5060ti"
-name = "RTX 5060 Ti"
+id = "rtxpro6000"
+name = "RTX PRO 6000 Max-Q"
 host = "ben-ai-server"
-uuid = "GPU-0d5ebfb4-861e-f1f8-d6be-1c4804c8ae76"
-memory_gb = 16
+uuid = "GPU-f6328a93-d4ef-a5b6-a0f3-dbd05495d0e4"
+memory_gb = 96
 tags = ["local", "x86_64"]
 
 [devices.idle_service]

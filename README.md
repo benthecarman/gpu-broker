@@ -30,7 +30,7 @@ A host's `ignore_processes` setting lists labels to leave out entirely, as glob 
 
 ### Idle services
 
-A device can configure an `idle_service`: a systemd unit (such as `local-model.service` on the 5090 or `comfyui.service` on the 5060 Ti) that the broker keeps running whenever the device has no active leases and no other GPU processes.
+A device can configure an `idle_service`: a systemd unit (such as `local-model.service` on the 5090 or `comfyui.service` on the RTX PRO 6000) that the broker keeps running whenever the device has no active leases and no other GPU processes.
 
 - When a lease (exclusive or shared) is granted on that device, the broker stops the unit (`systemctl stop <unit>`), waits for its GPU processes to exit, and re-probes the host before returning the active lease.
 - While no lease is active, the idle service's processes do not flag the device as "Unleased use", and their memory counts as reclaimable when checking room for a shared lease.
@@ -49,7 +49,7 @@ A request and the lease it becomes share one id (`L-1a2b3c4d`). Its state moves 
 
 - A lease is exclusive: it gets the device to itself. Sharing is opt-in (see below).
 - A request names a device id (`rtx5090`), a tag (`spark`, `local`), a host name (`ben-ai-server`), a comma-separated list of these, or `any`. It can also ask for `min_mem_gb` of total memory.
-- The queue is first come, first served. A request's `queue_position` counts only the earlier requests that want one of the same devices. A later request can still take a device that no earlier waiter can use. When several devices fit, the smallest one wins, so a 16 GB job doesn't take the 120 GB Spark while the 5060 Ti is free.
+- The queue is first come, first served. A request's `queue_position` counts only the earlier requests that want one of the same devices. A later request can still take a device that no earlier waiter can use. When several devices fit, the smallest one wins, so a 24 GB job doesn't take the 96 GB RTX PRO 6000 while the 5090 is free.
 - Every waiting request and every lease has a TTL (30 minutes by default, 24 hours at most). Renewing resets it. If the holder stops renewing, the lease expires and the next waiter gets the device. This is how a dead agent loses its GPU.
 - The ETA is the holder's own estimate. Nothing enforces it. Past the ETA the dashboard shows "Past ETA".
 - Offline devices are not handed out.

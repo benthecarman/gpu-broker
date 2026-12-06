@@ -155,8 +155,8 @@ def test_config_example_and_idle_service_parsing():
     devs = {d.id: d for d in cfg.devices}
     assert devs["rtx5090"].idle_service.unit == "local-model.service"
     assert devs["rtx5090"].idle_service.processes == ["docker:local-model"]
-    assert devs["rtx5060ti"].idle_service.unit == "comfyui.service"
-    assert devs["rtx5060ti"].idle_service.processes == ["comfyui.service"]
+    assert devs["rtxpro6000"].idle_service.unit == "comfyui.service"
+    assert devs["rtxpro6000"].idle_service.processes == ["comfyui.service"]
     assert devs["spark-alpha"].idle_service is None
 
     shorthand = make_cfg()
