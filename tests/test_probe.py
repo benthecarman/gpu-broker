@@ -21,12 +21,12 @@ MemTotal:       65291408 kB
 MemAvailable:   38823384 kB
 @@ps
  226840 root       83050 VLLM::EngineCore
-   2988 ben       393864 python3.13 main.py --listen 127.0.0.1 --api-key hunter2
-   4242 ben          120 env HF_TOKEN=hf_abcdefghijkl python train.py
+   2988 alice     393864 python3.13 main.py --listen 127.0.0.1 --api-key hunter2
+   4242 alice        120 env HF_TOKEN=hf_abcdefghijkl python train.py
 @@proc
 226840\t0::/system.slice/docker-{CID}.scope\t
-2988\t0::/system.slice/comfyui.service\t/home/ben/projects/ComfyUI
-4242\t0::/system.slice/paseo.service\t/home/ben/.paseo/worktrees/abc123/fix-thing/src
+2988\t0::/system.slice/comfyui.service\t/home/alice/projects/ComfyUI
+4242\t0::/system.slice/paseo.service\t/home/alice/.paseo/worktrees/abc123/fix-thing/src
 @@docker
 {CID}\tlocal-model
 @@end
@@ -58,7 +58,7 @@ def test_parse_local_host():
     assert by_pid[226840].user == "root"
     assert by_pid[226840].elapsed_s == 83050
     assert by_pid[2988].label == "comfyui.service"
-    assert by_pid[2988].cwd == "/home/ben/projects/ComfyUI"
+    assert by_pid[2988].cwd == "/home/alice/projects/ComfyUI"
     assert by_pid[4242].label == "paseo:abc123/fix-thing"
     assert "hunter2" not in by_pid[2988].cmd
     assert "hf_abcdefghijkl" not in by_pid[4242].cmd
@@ -104,7 +104,7 @@ def test_redact(cmd, secret):
     "cmd",
     [
         "vllm serve Qwen/Qwen3-32B --max-tokens 4096 --tokenizer Qwen/Qwen3-32B",
-        "python train.py --author ben --lr 1e-4 --keep-going",
+        "python train.py --author alice --lr 1e-4 --keep-going",
         "ray::WorkerDict",
     ],
 )
@@ -125,7 +125,7 @@ def test_label_falls_back_to_process_name():
 
 CFG = parse(
     {
-        "hosts": [{"name": "local"}, {"name": "spark", "ssh": "ben@spark"}],
+        "hosts": [{"name": "local"}, {"name": "spark", "ssh": "alice@spark"}],
         "devices": [
             {"id": "big", "host": "local", "uuid": "GPU-aaa", "memory_gb": 32},
             {"id": "spark1", "host": "spark", "uuid": "GPU-ccc", "memory_gb": 120, "tags": ["spark"]},

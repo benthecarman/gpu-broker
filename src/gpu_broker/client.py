@@ -11,9 +11,9 @@ import urllib.request
 from . import config as config_mod
 from .store import BrokerError
 
-# The svc:gpu-broker Tailscale Service. It works from every tailnet host,
-# including ben-ai-server itself.
-FALLBACK_URL = "https://gpu-broker.tail56f8c.ts.net"
+# Default to the local daemon. Remote hosts should set $GPU_BROKER_URL or
+# [client] url in ~/.config/gpu-broker/config.toml.
+FALLBACK_URL = "http://127.0.0.1:7878"
 
 
 def default_url(cfg_path=None) -> str:

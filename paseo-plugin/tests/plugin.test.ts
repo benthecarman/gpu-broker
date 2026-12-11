@@ -11,7 +11,6 @@ import {
 } from "../client/format";
 import { deviceIcon, GPU_ICON, SPARK_ICON } from "../client/icons";
 import {
-  FALLBACK_PUBLIC_URL,
   LOCAL_DEFAULT_URL,
   normalizeBrokerState,
   parseBrokerConfigToml,
@@ -72,7 +71,7 @@ describe("config and URL resolution", () => {
       [server]
       bind = "127.0.0.1" # local only
       port = 7879
-      allowed_hosts = ["gpu-broker.tail56f8c.ts.net"]
+      allowed_hosts = ["gpu-broker.example.ts.net"]
 
       [client]
       url = "http://127.0.0.1:7879/"
@@ -81,11 +80,11 @@ describe("config and URL resolution", () => {
       clientUrl: "http://127.0.0.1:7879/",
       serverBind: "127.0.0.1",
       serverPort: 7879,
-      allowedHosts: ["gpu-broker.tail56f8c.ts.net"],
+      allowedHosts: ["gpu-broker.example.ts.net"],
     });
   });
 
-  it("prefers explicit settings, then env, then config, then localhost + Tailscale fallback", () => {
+  it("prefers explicit settings, then env, then config, then localhost default", () => {
     expect(
       resolveBrokerUrls({ brokerUrl: "http://10.0.0.5:7878/", dashboardUrl: "" }, {}, null),
     ).toEqual({
@@ -112,12 +111,12 @@ describe("config and URL resolution", () => {
           clientUrl: null,
           serverBind: "127.0.0.1",
           serverPort: 7878,
-          allowedHosts: ["gpu-broker.tail56f8c.ts.net"],
+          allowedHosts: ["gpu-broker.example.ts.net"],
         },
       ),
     ).toEqual({
-      candidates: [LOCAL_DEFAULT_URL, FALLBACK_PUBLIC_URL],
-      dashboardUrl: "https://gpu-broker.tail56f8c.ts.net",
+      candidates: [LOCAL_DEFAULT_URL],
+      dashboardUrl: "https://gpu-broker.example.ts.net",
     });
   });
 });
@@ -125,14 +124,15 @@ describe("config and URL resolution", () => {
 describe("state normalization and poller", () => {
   const samplePayload = {
     now: 1797023044,
-    server: "ben-ai-server",
+    server: "gpu-server",
+    public_url: "https://gpu-broker.example.ts.net",
     devices: [
       {
         id: "rtxpro6000",
         name: "RTX PRO 6000 Max-Q",
-        host: "ben-ai-server",
+        host: "gpu-server",
         memory_gb: 96,
-        tags: ["ben-ai-server", "local"],
+        tags: ["gpu-server", "local"],
         online: true,
         error: null,
         last_seen: 1797023040,
@@ -152,7 +152,7 @@ describe("state normalization and poller", () => {
         leases: [
           {
             id: "L-92aa11b8",
-            holder: "qwen4-study",
+            holder: "qwen-study",
             purpose: "Training run",
             state: "active",
             device: "rtxpro6000",
@@ -173,7 +173,7 @@ describe("state normalization and poller", () => {
             pid: 1234,
             name: "python",
             label: "paseo:26youn20/married-squirrel",
-            user: "ben",
+            user: "alice",
             mem_mb: 76624,
             elapsed_s: 1898,
             idle_service: false,
@@ -235,12 +235,8 @@ describe("state normalization and poller", () => {
     expect(second.devices[0].history.map((s) => s.utilPct)).toEqual([80, 65]);
   });
 
-  it("falls back to secondary URL and supports local device filtering", async () => {
-    const fetchMock = vi.fn(async (input: string | URL | Request) => {
-      const url = String(input);
-      if (url.startsWith(LOCAL_DEFAULT_URL)) {
-        throw new Error("ECONNREFUSED");
-      }
+  it("uses daemon public_url for dashboard link and supports local device filtering", async () => {
+    const fetchMock = vi.fn(async () => {
       return new Response(JSON.stringify(samplePayload), {
         status: 200,
         headers: { "Content-Type": "application/json" },
@@ -255,7 +251,8 @@ describe("state normalization and poller", () => {
       const state = await poller.read();
       const parsed = gpuBrokerStateRpc.output.parse(state);
       expect(parsed.error).toBeNull();
-      expect(parsed.brokerUrl).toBe(FALLBACK_PUBLIC_URL);
+      expect(parsed.brokerUrl).toBe(LOCAL_DEFAULT_URL);
+      expect(parsed.dashboardUrl).toBe("https://gpu-broker.example.ts.net");
       expect(parsed.devices.map((d) => d.id)).toEqual(["rtxpro6000"]);
     } finally {
       poller.stop();

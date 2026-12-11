@@ -13,8 +13,8 @@ class Clock:
 
 def devices(**online):
     devs = [
-        DeviceInfo("rtx5090", "ben-ai-server", 32, frozenset({"ben-ai-server", "local"}), order=0, uuid="GPU-a"),
-        DeviceInfo("rtx5060ti", "ben-ai-server", 16, frozenset({"ben-ai-server", "local"}), order=1, uuid="GPU-b"),
+        DeviceInfo("rtx5090", "gpu-server", 32, frozenset({"gpu-server", "local"}), order=0, uuid="GPU-a"),
+        DeviceInfo("rtx5060ti", "gpu-server", 16, frozenset({"gpu-server", "local"}), order=1, uuid="GPU-b"),
         DeviceInfo("spark-alpha", "spark-alpha", 120, frozenset({"spark-alpha", "spark"}), order=2, uuid="GPU-c"),
         DeviceInfo("spark-bravo", "spark-bravo", 120, frozenset({"spark-bravo", "spark"}), order=3, uuid="GPU-d"),
     ]
@@ -40,7 +40,7 @@ def test_free_device_is_granted_immediately(store, clock):
     assert lease["state"] == "active"
     assert lease["device"] == "rtx5090"
     assert lease["gpu_uuid"] == "GPU-a"
-    assert lease["host"] == "ben-ai-server"
+    assert lease["host"] == "gpu-server"
     assert lease["granted_at"] == clock.t
     assert lease["eta"] == clock.t + 3600
     assert lease["expires_at"] == clock.t + 600

@@ -110,9 +110,14 @@ class App:
                 d["status"] = "unleased"
             else:
                 d["status"] = "free"
+        public_host = next(
+            (h for h in self.cfg.allowed_hosts if h.lower().rstrip(".") not in {"localhost", "127.0.0.1", "::1"}),
+            None,
+        )
         return {
             "now": time.time(),
             "server": socket.gethostname(),
+            "public_url": f"https://{public_host.rstrip('.')}" if public_host else None,
             "devices": devices,
             "queue": snap["queue"],
             "history": snap["history"],
@@ -265,8 +270,8 @@ class Handler(BaseHTTPRequestHandler):
         return name.lower().rstrip(".") in self.app.allowed_hosts
 
     def _same_origin(self) -> bool:
-        # Browsers send Origin on cross-site POSTs. Refusing those stops a web
-        # page Ben visits from making or releasing leases behind his back.
+        # Browsers send Origin on cross-site POSTs. Refusing those stops an
+        # unrelated web page from making or releasing leases behind the user's back.
         # Compare against the allowlist rather than Host: behind Tailscale
         # serve the page's origin is the service name, not 127.0.0.1.
         origin = self.headers.get("Origin")
@@ -313,7 +318,7 @@ def tailscale_addresses() -> list[str]:
 
 
 def tailscale_dns_name() -> str | None:
-    """This machine's MagicDNS name, like ben-ai-server.tail56f8c.ts.net."""
+    """This machine's MagicDNS name, like gpu-server.example.ts.net."""
     try:
         out = subprocess.run(
             ["tailscale", "status", "--self", "--peers=false", "--json"],

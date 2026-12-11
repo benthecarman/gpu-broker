@@ -33,8 +33,7 @@ HEADER_MISMATCH = -32020
 UNSUPPORTED_VERSION = -32022
 
 INSTRUCTIONS = """\
-gpu-broker hands out exclusive leases on Ben's GPUs (RTX 5090 and RTX PRO 6000 \
-Max-Q on ben-ai-server, and the two DGX Sparks).
+gpu-broker hands out leases on shared NVIDIA GPUs across configured hosts.
 
 Before you run GPU work: call list_gpus, then request_gpu with your agent or \
 session name as `holder`, what you are doing as `purpose`, and an ETA. If no \

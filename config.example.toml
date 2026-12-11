@@ -1,18 +1,18 @@
-# gpu-broker configuration. On ben-ai-server the NixOS module writes this
-# file from services.gpu-broker.settings; by hand, pass it with --config or
-# copy it to ~/.config/gpu-broker/config.toml.
+# gpu-broker configuration.
+# Pass with --config or copy to ~/.config/gpu-broker/config.toml.
+# On NixOS, services.gpu-broker.settings generates this file automatically.
 
 [server]
 # An address or a list of addresses. "tailscale" binds to every address
-# `tailscale ip` reports, and nothing else. On ben-ai-server the daemon
-# stays on localhost and the svc:gpu-broker Tailscale Service proxies to it.
+# `tailscale ip` reports, and nothing else. Behind a Tailscale Service or
+# reverse proxy, keep this on 127.0.0.1 and list the public host below.
 bind = "127.0.0.1"
 port = 7878
 # The daemon only answers requests whose Host header (and, for POSTs, the
 # Origin) is one of its bind addresses, this machine's host name,
 # localhost, or a name listed here. That blocks DNS-rebinding tricks from
 # web pages. List the name a proxy serves it under.
-allowed_hosts = ["gpu-broker.tail56f8c.ts.net"]
+allowed_hosts = ["gpu-broker.example.ts.net"]
 # state_dir = "~/.local/state/gpu-broker"
 
 [leases]
@@ -22,9 +22,9 @@ max_ttl_minutes = 1440
 shared_headroom_gb = 2
 
 # [client]
-# What the CLI and `gpu-broker mcp` talk to, if not the default,
-# https://gpu-broker.tail56f8c.ts.net.
-# url = "http://127.0.0.1:7878"
+# What the CLI, `gpu-broker mcp`, and the Paseo plugin talk to, if not
+# $GPU_BROKER_URL or the local daemon (http://127.0.0.1:7878).
+# url = "https://gpu-broker.example.ts.net"
 
 # Hosts without `ssh` are probed on this machine. The others are probed with
 # `ssh <ssh> sh -s` running a read-only script (nvidia-smi queries, /proc,
@@ -34,23 +34,23 @@ shared_headroom_gb = 2
 # patterns work) to leave out. They are not shown and don't count as
 # unleased use. Their memory still counts in the device's memory use.
 [[hosts]]
-name = "ben-ai-server"
+name = "gpu-server"
 poll_seconds = 5
 
 [[hosts]]
 name = "spark-alpha"
-ssh = "ben@100.94.117.58"
+ssh = "user@spark-alpha"
 poll_seconds = 15
 
 [[hosts]]
 name = "spark-bravo"
-ssh = "ben@100.80.171.117"
+ssh = "user@spark-bravo"
 poll_seconds = 15
 
 # Devices are matched by UUID (`nvidia-smi -L`), which, unlike the index,
 # does not change. GPUs found on a host but not listed here still show up,
 # as <host>-gpu<index>. Every device is also tagged with its host name, so
-# `--device spark` or `--device ben-ai-server` picks from a group.
+# `--device spark` or `--device gpu-server` picks from a group.
 #
 # An optional `idle_service` names a systemd unit the broker keeps running
 # when the device has no active leases (and no other GPU processes), and
@@ -60,8 +60,8 @@ poll_seconds = 15
 [[devices]]
 id = "rtx5090"
 name = "RTX 5090"
-host = "ben-ai-server"
-uuid = "GPU-c9619b6c-484a-b172-b6c7-afa7d12273f6"
+host = "gpu-server"
+uuid = "GPU-00000000-0000-0000-0000-000000000001"
 memory_gb = 32
 tags = ["local", "x86_64"]
 
@@ -74,8 +74,8 @@ stop_timeout_seconds = 300
 [[devices]]
 id = "rtxpro6000"
 name = "RTX PRO 6000 Max-Q"
-host = "ben-ai-server"
-uuid = "GPU-f6328a93-d4ef-a5b6-a0f3-dbd05495d0e4"
+host = "gpu-server"
+uuid = "GPU-00000000-0000-0000-0000-000000000002"
 memory_gb = 96
 tags = ["local", "x86_64"]
 
@@ -89,7 +89,7 @@ stop_timeout_seconds = 300
 id = "spark-alpha"
 name = "DGX Spark (alpha)"
 host = "spark-alpha"
-uuid = "GPU-e167d8a5-fc7b-3083-10a5-07cc8e4cd2a6"
+uuid = "GPU-00000000-0000-0000-0000-000000000003"
 memory_gb = 120
 tags = ["spark", "aarch64"]
 
@@ -97,6 +97,6 @@ tags = ["spark", "aarch64"]
 id = "spark-bravo"
 name = "DGX Spark (bravo)"
 host = "spark-bravo"
-uuid = "GPU-ac6c2710-68bd-f87b-70e8-023f580ecdf6"
+uuid = "GPU-00000000-0000-0000-0000-000000000004"
 memory_gb = 120
 tags = ["spark", "aarch64"]

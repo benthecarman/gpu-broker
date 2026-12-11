@@ -56,12 +56,12 @@ class FakeSystem:
             docker.append(f"{CID}\tlocal-model")
         if self.foreign_on_5090:
             apps.append("GPU-aaa, 99999, python3, 4096")
-            ps.append("  99999 ben 120 python3 train.py")
-            proc.append("99999\t0::/system.slice/paseo.service\t/home/ben/.paseo/worktrees/abc/run")
+            ps.append("  99999 alice 120 python3 train.py")
+            proc.append("99999\t0::/system.slice/paseo.service\t/home/alice/.paseo/worktrees/abc/run")
         if cf_up:
             apps.append("GPU-bbb, 2988, python3.13, 350")
-            ps.append("   2988 ben 7200 python3.13 main.py")
-            proc.append("2988\t0::/system.slice/comfyui.service\t/home/ben/projects/ComfyUI")
+            ps.append("   2988 alice 7200 python3.13 main.py")
+            proc.append("2988\t0::/system.slice/comfyui.service\t/home/alice/projects/ComfyUI")
 
         return "\n".join([
             "@@gpu",

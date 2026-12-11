@@ -14,7 +14,6 @@ import {
 } from "../shared/schema";
 
 export const LOCAL_DEFAULT_URL = "http://127.0.0.1:7878";
-export const FALLBACK_PUBLIC_URL = "https://gpu-broker.tail56f8c.ts.net";
 const HISTORY_LENGTH = 60;
 const REQUEST_TIMEOUT_MS = 4000;
 
@@ -91,6 +90,7 @@ interface RawDevice {
 interface RawBrokerState {
   now?: unknown;
   server?: unknown;
+  public_url?: unknown;
   devices?: unknown;
   queue?: unknown;
 }
@@ -242,20 +242,19 @@ export function resolveBrokerUrls(
       pushUnique(`http://${formatHostForUrl(localConfig.serverBind)}:${port}`);
     }
     pushUnique(LOCAL_DEFAULT_URL);
-    pushUnique(FALLBACK_PUBLIC_URL);
   }
 
   const explicitDashboard = normalizeUrl(settings.dashboardUrl);
   let dashboardUrl = explicitDashboard;
   if (!dashboardUrl) {
-    const primary = candidates[0] ?? FALLBACK_PUBLIC_URL;
+    const primary = candidates[0] ?? LOCAL_DEFAULT_URL;
     if (!isLoopbackUrl(primary)) {
       dashboardUrl = primary;
     } else {
       const publicHost = localConfig?.allowedHosts.find(
         (h) => !["localhost", "127.0.0.1", "::1"].includes(h.toLowerCase()),
       );
-      dashboardUrl = publicHost ? `https://${publicHost}` : FALLBACK_PUBLIC_URL;
+      dashboardUrl = publicHost ? `https://${publicHost}` : primary;
     }
   }
 
@@ -487,9 +486,14 @@ export function startBrokerPoller(
           const raw = await fetchFromUrl(url);
           lastWorkingUrl = url;
           const normalized = normalizeBrokerState(raw, historyByDevice);
+          const daemonPublicUrl = asNullableString(raw.public_url);
+          const dashboardUrl =
+            normalizeUrl(settings.dashboardUrl) ||
+            (daemonPublicUrl ? normalizeUrl(daemonPublicUrl) : "") ||
+            resolved.dashboardUrl;
           latest = {
             brokerUrl: url,
-            dashboardUrl: resolved.dashboardUrl,
+            dashboardUrl,
             hostname,
             server: normalized.server,
             now: normalized.now,

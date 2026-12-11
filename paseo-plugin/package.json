@@ -4,6 +4,11 @@
   "version": "0.1.0",
   "description": "Live GPU utilization, memory, and leases from gpu-broker in the Paseo sidebar footer",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/benthecarman/gpu-broker.git",
+    "directory": "paseo-plugin"
+  },
   "files": [
     "paseo-plugin.json",
     "OVERVIEW.md",

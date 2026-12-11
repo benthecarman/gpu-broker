@@ -17,6 +17,7 @@ python3Packages.buildPythonApplication {
   nativeCheckInputs = [ python3Packages.pytestCheckHook ];
   meta = {
     description = "GPU lease broker with a dashboard and an MCP server";
+    license = lib.licenses.mit;
     mainProgram = "gpu-broker";
   };
 }

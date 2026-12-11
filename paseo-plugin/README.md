@@ -4,10 +4,16 @@ Shows live GPU utilization, memory, and lease status from `gpu-broker` in Paseo'
 
 ## Install
 
-From this repo on the Paseo daemon host:
+From GitHub:
 
 ```bash
-paseo plugin install /home/ben/projects/gpu-broker/paseo-plugin
+paseo plugin install git:benthecarman/gpu-broker:paseo-plugin
+```
+
+Or from a local checkout:
+
+```bash
+paseo plugin install ./paseo-plugin
 ```
 
 ## Development

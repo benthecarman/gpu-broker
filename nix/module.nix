@@ -2,7 +2,7 @@
 #
 #   services.gpu-broker = {
 #     enable = true;
-#     user = "ben";
+#     user = "alice";
 #     path = [ config.hardware.nvidia.package.bin ];
 #     settings = { hosts = [ ... ]; devices = [ ... ]; };
 #   };
