@@ -1,0 +1,770 @@
+import type { PluginTheme } from "@getpaseo/plugin";
+import {
+  openExternalUrl,
+  useRpc,
+  type PluginPopoverProps,
+  type PluginSidebarItemProps,
+} from "@getpaseo/plugin/client";
+import { Icon, ScrollView } from "@getpaseo/plugin/client/ui";
+import { useQuery } from "@tanstack/react-query";
+import { Pressable, Text, View, type PressableStateCallbackType, type ViewStyle } from "react-native";
+import {
+  gpuBrokerStateRpc,
+  type FooterMetric,
+  type GpuBrokerState,
+  type GpuDevice,
+  type GpuLease,
+} from "../shared/schema";
+import {
+  deviceMemPercent,
+  formatClockTime,
+  formatCompactPercent,
+  formatDuration,
+  formatMemMb,
+  formatPercent,
+  loadColor,
+  percentSeverity,
+  severityColor,
+  shortDeviceLabel,
+  statusColor,
+  statusLabel,
+  type Severity,
+} from "./format";
+import { deviceIcon, GPU_ICON } from "./icons";
+
+// Matches host-monitor's footer geometry so both rows align cleanly.
+const ICON_SIZE = 14;
+const FONT_SIZE = 12;
+const SMALL_FONT_SIZE = 11;
+const METER_HEIGHT = 5;
+const MICRO_BAR_HEIGHT = 2;
+const MIN_FILL_WIDTH = 2;
+
+export function useGpuBrokerState() {
+  const getState = useRpc(gpuBrokerStateRpc);
+  return useQuery({
+    queryKey: ["gpu-broker-state"],
+    queryFn: () => getState({}),
+    refetchInterval: (query) => query.state.data?.pollIntervalMs ?? 3000,
+  });
+}
+
+function Meter({
+  theme,
+  percent,
+  severity,
+  color,
+  height,
+  style,
+}: {
+  theme: PluginTheme;
+  percent: number;
+  severity?: Severity;
+  color?: string;
+  height: number;
+  style?: ViewStyle;
+}) {
+  const clamped = Math.min(Math.max(percent, 0), 100);
+  const fill = color ?? severityColor(theme, severity ?? percentSeverity(clamped));
+  return (
+    <View
+      style={[
+        {
+          height,
+          borderRadius: height / 2,
+          borderWidth: 1,
+          borderColor: theme.colors.border,
+          overflow: "hidden",
+          backgroundColor: theme.colors.surface2,
+        },
+        style,
+      ]}
+    >
+      <View
+        style={{
+          height: "100%",
+          width: `${clamped}%`,
+          minWidth: clamped > 0 ? MIN_FILL_WIDTH : 0,
+          backgroundColor: fill,
+        }}
+      />
+    </View>
+  );
+}
+
+function Sparkline({
+  values,
+  color,
+  height,
+}: {
+  values: readonly number[];
+  color: string;
+  height: number;
+}) {
+  return (
+    <View style={{ flexDirection: "row", alignItems: "flex-end", height, gap: 1 }}>
+      {values.map((value, index) => (
+        <View
+          key={index}
+          style={{
+            flex: 1,
+            height: Math.max(1, (Math.min(Math.max(value, 0), 100) / 100) * height),
+            backgroundColor: color,
+            opacity: 0.65,
+          }}
+        />
+      ))}
+    </View>
+  );
+}
+
+function triggerStyle(theme: PluginTheme) {
+  return ({ hovered }: PressableStateCallbackType & { hovered?: boolean }) => ({
+    width: "100%" as const,
+    flexDirection: "row" as const,
+    alignItems: "center" as const,
+    overflow: "hidden" as const,
+    minHeight: 28,
+    paddingVertical: 4,
+    paddingHorizontal: 8,
+    borderRadius: 8,
+    backgroundColor: hovered ? theme.colors.surface2 : undefined,
+  });
+}
+
+function describeState(data: GpuBrokerState): string {
+  if (data.devices.length === 0) {
+    return data.error ? `GPU broker offline: ${data.error}` : "GPU broker: no GPUs configured";
+  }
+  const parts = data.devices.map((d) => {
+    const label = shortDeviceLabel(d);
+    if (!d.online) return `${label} offline`;
+    const util = d.utilPct !== null ? formatCompactPercent(d.utilPct) : "n/a";
+    const mem = formatCompactPercent(deviceMemPercent(d));
+    return `${label} ${statusLabel(d.status).toLowerCase()} ${util} compute ${mem} memory`;
+  });
+  if (data.queue.length > 0) {
+    parts.push(`${data.queue.length} queued`);
+  }
+  return `GPUs: ${parts.join(", ")}`;
+}
+
+function footerIconColor(theme: PluginTheme, device: GpuDevice): string {
+  switch (device.status) {
+    case "leased":
+    case "shared":
+      return theme.colors.accent;
+    case "unleased":
+      return theme.colors.statusWarning;
+    case "offline":
+      return theme.colors.statusDanger;
+    case "free":
+      return theme.colors.foregroundMuted;
+  }
+}
+
+function FooterGpuChip({
+  theme,
+  device,
+  metric,
+}: {
+  theme: PluginTheme;
+  device: GpuDevice;
+  metric: FooterMetric;
+}) {
+  const icon = deviceIcon(device);
+  const iconColor = footerIconColor(theme, device);
+  const utilPct = device.utilPct ?? 0;
+  const memPct = deviceMemPercent(device);
+  const primaryPct = metric === "memory" ? memPct : utilPct;
+  const secondaryPct = metric === "memory" ? utilPct : memPct;
+
+  const primarySeverity = percentSeverity(primaryPct);
+  const valueColor = !device.online
+    ? theme.colors.statusDanger
+    : primarySeverity !== "normal"
+      ? severityColor(theme, primarySeverity)
+      : theme.colors.foreground;
+
+  const secondarySeverity = percentSeverity(secondaryPct);
+  const barColor = !device.online
+    ? theme.colors.statusDanger
+    : secondarySeverity !== "normal"
+      ? severityColor(theme, secondarySeverity)
+      : device.status === "leased" || device.status === "shared"
+        ? theme.colors.accent
+        : theme.colors.foregroundMuted;
+
+  return (
+    <View style={{ flexGrow: 1, flexShrink: 1, flexBasis: 0, minWidth: 48, gap: 2 }}>
+      <View
+        style={{
+          flexDirection: "row",
+          alignItems: "center",
+          justifyContent: "space-between",
+          gap: 4,
+        }}
+      >
+        <Icon icon={icon} size={ICON_SIZE} color={iconColor} />
+        <Text
+          numberOfLines={1}
+          style={{
+            color: valueColor,
+            fontSize: FONT_SIZE,
+            fontVariant: ["tabular-nums"],
+            textAlign: "right",
+          }}
+        >
+          {device.online ? formatPercent(primaryPct) : "off"}
+        </Text>
+      </View>
+      <View
+        style={{
+          height: MICRO_BAR_HEIGHT,
+          borderRadius: 1,
+          backgroundColor: theme.colors.surface2,
+          overflow: "hidden",
+        }}
+      >
+        <View
+          style={{
+            height: "100%",
+            width: `${device.online ? Math.min(Math.max(secondaryPct, 0), 100) : 0}%`,
+            minWidth: device.online && secondaryPct > 0 ? MIN_FILL_WIDTH : 0,
+            backgroundColor: barColor,
+            opacity: secondarySeverity === "normal" ? 0.75 : 1,
+          }}
+        />
+      </View>
+    </View>
+  );
+}
+
+export function GpuStatusItem({ theme, openPopover }: PluginSidebarItemProps) {
+  const { data } = useGpuBrokerState();
+
+  if (!data) return null;
+
+  const hasDevices = data.devices.length > 0;
+
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={describeState(data)}
+      onPress={() => openPopover(GpuPopover)}
+      style={triggerStyle(theme)}
+    >
+      {hasDevices ? (
+        <View
+          style={{
+            flex: 1,
+            minWidth: 0,
+            flexDirection: "row",
+            flexWrap: "wrap",
+            alignItems: "center",
+            columnGap: 10,
+            rowGap: 4,
+          }}
+        >
+          {data.devices.map((device) => (
+            <FooterGpuChip
+              key={device.id}
+              theme={theme}
+              device={device}
+              metric={data.footerMetric}
+            />
+          ))}
+          {data.queue.length > 0 ? (
+            <View
+              style={{
+                flexShrink: 0,
+                paddingHorizontal: 4,
+                paddingVertical: 1,
+                borderRadius: 4,
+                backgroundColor: theme.colors.surface2,
+              }}
+            >
+              <Text
+                style={{
+                  color: theme.colors.statusWarning,
+                  fontSize: SMALL_FONT_SIZE - 1,
+                  fontVariant: ["tabular-nums"],
+                }}
+              >
+                +{data.queue.length}
+              </Text>
+            </View>
+          ) : null}
+        </View>
+      ) : (
+        <View style={{ flex: 1, minWidth: 0, flexDirection: "row", alignItems: "center", gap: 6 }}>
+          <Icon
+            icon={GPU_ICON}
+            size={ICON_SIZE}
+            color={data.error ? theme.colors.statusDanger : theme.colors.foregroundMuted}
+          />
+          <Text
+            numberOfLines={1}
+            style={{
+              color: data.error ? theme.colors.statusDanger : theme.colors.foregroundMuted,
+              fontSize: FONT_SIZE,
+            }}
+          >
+            {data.error ? "GPU broker offline" : "No GPUs"}
+          </Text>
+        </View>
+      )}
+    </Pressable>
+  );
+}
+
+function StatusPill({ theme, status }: { theme: PluginTheme; status: GpuDevice["status"] }) {
+  const color = statusColor(theme, status);
+  return (
+    <View
+      style={{
+        flexDirection: "row",
+        alignItems: "center",
+        gap: 4,
+        paddingHorizontal: 6,
+        paddingVertical: 2,
+        borderRadius: 999,
+        borderWidth: 1,
+        borderColor: theme.colors.border,
+        backgroundColor: theme.colors.surface2,
+      }}
+    >
+      <View style={{ width: 6, height: 6, borderRadius: 999, backgroundColor: color }} />
+      <Text style={{ color: theme.colors.foreground, fontSize: SMALL_FONT_SIZE - 1 }}>
+        {statusLabel(status)}
+      </Text>
+    </View>
+  );
+}
+
+function LeaseSummary({ theme, lease }: { theme: PluginTheme; lease: GpuLease }) {
+  const metaParts: string[] = [];
+  if (lease.shared && lease.memGb !== null) {
+    metaParts.push(`shared ${lease.memGb} GB`);
+  }
+  if (lease.overdue) {
+    metaParts.push("Past ETA");
+  } else if (lease.eta !== null) {
+    metaParts.push(`ETA ${formatClockTime(lease.eta)}`);
+  }
+  if (lease.expiresInS !== null && lease.expiresInS > 0) {
+    metaParts.push(`TTL ${formatDuration(lease.expiresInS)}`);
+  }
+
+  return (
+    <View
+      style={{
+        gap: 2,
+        paddingHorizontal: 8,
+        paddingVertical: 6,
+        borderRadius: 6,
+        backgroundColor: theme.colors.surface2,
+      }}
+    >
+      <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 6 }}>
+        <Text
+          numberOfLines={1}
+          style={{
+            flex: 1,
+            color: theme.colors.foreground,
+            fontSize: SMALL_FONT_SIZE,
+            fontWeight: "600",
+          }}
+        >
+          {lease.holder}
+        </Text>
+        {metaParts.length > 0 ? (
+          <Text
+            numberOfLines={1}
+            style={{
+              color: lease.overdue ? theme.colors.statusWarning : theme.colors.foregroundMuted,
+              fontSize: SMALL_FONT_SIZE - 1,
+              fontVariant: ["tabular-nums"],
+            }}
+          >
+            {metaParts.join(" · ")}
+          </Text>
+        ) : null}
+      </View>
+      {lease.purpose ? (
+        <Text
+          numberOfLines={2}
+          style={{ color: theme.colors.foregroundMuted, fontSize: SMALL_FONT_SIZE }}
+        >
+          {lease.purpose}
+        </Text>
+      ) : null}
+    </View>
+  );
+}
+
+function DeviceCard({
+  theme,
+  device,
+  localHost,
+}: {
+  theme: PluginTheme;
+  device: GpuDevice;
+  localHost: string;
+}) {
+  const utilPct = device.utilPct ?? 0;
+  const memPct = deviceMemPercent(device);
+  const showHost = device.host && device.host.toLowerCase() !== localHost.toLowerCase();
+
+  const specParts: string[] = [];
+  if (showHost) specParts.push(device.host);
+  if (device.tempC !== null) specParts.push(`${Math.round(device.tempC)}°C`);
+  if (device.powerW !== null) specParts.push(`${Math.round(device.powerW)}W`);
+  if (device.unifiedMemory) specParts.push("unified");
+
+  const memLabel = device.unifiedMemory ? "RAM" : "VRAM";
+  const memText =
+    device.memUsedMb !== null && device.memTotalMb !== null
+      ? `${formatMemMb(device.memUsedMb)} / ${formatMemMb(device.memTotalMb)}`
+      : `${device.memoryGb} GB`;
+
+  return (
+    <View
+      style={{
+        gap: 6,
+        padding: 10,
+        borderRadius: 8,
+        borderWidth: 1,
+        borderColor: theme.colors.border,
+        backgroundColor: theme.colors.surface0,
+      }}
+    >
+      <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+        <View style={{ flex: 1, minWidth: 0, gap: 1 }}>
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 5 }}>
+            <Icon icon={deviceIcon(device)} size={ICON_SIZE - 1} color={footerIconColor(theme, device)} />
+            <Text
+              numberOfLines={1}
+              style={{
+                flex: 1,
+                color: theme.colors.foreground,
+                fontSize: FONT_SIZE,
+                fontWeight: "600",
+              }}
+            >
+              {device.name}
+            </Text>
+          </View>
+          {specParts.length > 0 ? (
+            <Text
+              numberOfLines={1}
+              style={{
+                color: theme.colors.foregroundMuted,
+                fontSize: SMALL_FONT_SIZE - 1,
+                fontVariant: ["tabular-nums"],
+              }}
+            >
+              {specParts.join(" · ")}
+            </Text>
+          ) : null}
+        </View>
+        <StatusPill theme={theme} status={device.status} />
+      </View>
+
+      {!device.online ? (
+        <Text style={{ color: theme.colors.statusDanger, fontSize: SMALL_FONT_SIZE }}>
+          {device.error ?? "Device offline"}
+        </Text>
+      ) : (
+        <>
+          <View style={{ gap: 3 }}>
+            <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
+              <Text style={{ color: theme.colors.foregroundMuted, fontSize: SMALL_FONT_SIZE }}>
+                Compute
+              </Text>
+              <Text
+                style={{
+                  color: utilPct >= 70 ? loadColor(theme, utilPct) : theme.colors.foreground,
+                  fontSize: SMALL_FONT_SIZE,
+                  fontVariant: ["tabular-nums"],
+                }}
+              >
+                {device.utilPct !== null ? formatPercent(device.utilPct) : "N/A"}
+              </Text>
+            </View>
+            {device.history.length >= 2 ? (
+              <Sparkline
+                values={device.history.map((s) => s.utilPct)}
+                color={
+                  utilPct >= 70
+                    ? loadColor(theme, utilPct)
+                    : device.status === "leased" || device.status === "shared"
+                      ? theme.colors.accent
+                      : theme.colors.foregroundMuted
+                }
+                height={14}
+              />
+            ) : (
+              <Meter theme={theme} percent={utilPct} height={METER_HEIGHT} />
+            )}
+          </View>
+
+          <View style={{ gap: 3 }}>
+            <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 6 }}>
+              <Text
+                numberOfLines={1}
+                style={{ flex: 1, color: theme.colors.foregroundMuted, fontSize: SMALL_FONT_SIZE }}
+              >
+                {memLabel} · {memText}
+              </Text>
+              <Text
+                style={{
+                  color: memPct >= 70 ? loadColor(theme, memPct) : theme.colors.foreground,
+                  fontSize: SMALL_FONT_SIZE,
+                  fontVariant: ["tabular-nums"],
+                }}
+              >
+                {formatPercent(memPct)}
+              </Text>
+            </View>
+            <Meter theme={theme} percent={memPct} height={METER_HEIGHT} />
+            {device.sharedLeases > 0 && device.sharedRoomGb !== null ? (
+              <Text style={{ color: theme.colors.foregroundMuted, fontSize: SMALL_FONT_SIZE - 1 }}>
+                {device.sharedLeases} shared lease{device.sharedLeases === 1 ? "" : "s"} ·{" "}
+                {device.sharedRoomGb.toFixed(1)} GB room left
+              </Text>
+            ) : null}
+            {device.overReservedGb !== null ? (
+              <Text style={{ color: theme.colors.statusWarning, fontSize: SMALL_FONT_SIZE - 1 }}>
+                Using {device.overReservedGb.toFixed(1)} GB over shared reservation
+              </Text>
+            ) : null}
+          </View>
+        </>
+      )}
+
+      {device.leases.length > 0 ? (
+        <View style={{ gap: 4 }}>
+          {device.leases.map((lease) => (
+            <LeaseSummary key={lease.id} theme={theme} lease={lease} />
+          ))}
+        </View>
+      ) : null}
+
+      {device.processes.length > 0 ? (
+        <View style={{ gap: 3 }}>
+          {device.processes.slice(0, 4).map((proc) => {
+            const tags: string[] = [];
+            if (proc.memMb !== null) tags.push(formatMemMb(proc.memMb));
+            if (proc.elapsedS !== null) tags.push(formatDuration(proc.elapsedS));
+            if (proc.idleService) tags.push("idle");
+            return (
+              <View
+                key={`${proc.pid}-${proc.label}`}
+                style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 6 }}
+              >
+                <Text
+                  numberOfLines={1}
+                  ellipsizeMode="middle"
+                  style={{
+                    flex: 1,
+                    color: proc.idleService ? theme.colors.foregroundMuted : theme.colors.foreground,
+                    fontSize: SMALL_FONT_SIZE - 1,
+                  }}
+                >
+                  {proc.label}
+                </Text>
+                {tags.length > 0 ? (
+                  <Text
+                    numberOfLines={1}
+                    style={{
+                      color: theme.colors.foregroundMuted,
+                      fontSize: SMALL_FONT_SIZE - 1,
+                      fontVariant: ["tabular-nums"],
+                    }}
+                  >
+                    {tags.join(" · ")}
+                  </Text>
+                ) : null}
+              </View>
+            );
+          })}
+          {device.processes.length > 4 ? (
+            <Text style={{ color: theme.colors.foregroundMuted, fontSize: SMALL_FONT_SIZE - 1 }}>
+              +{device.processes.length - 4} more processes
+            </Text>
+          ) : null}
+        </View>
+      ) : null}
+
+      {device.idleService &&
+      device.leases.length === 0 &&
+      (device.idleService.state !== "stopped" ||
+        device.idleService.startInS !== null ||
+        device.idleService.error !== null) ? (
+        <Text
+          numberOfLines={1}
+          style={{
+            color: device.idleService.error ? theme.colors.statusWarning : theme.colors.foregroundMuted,
+            fontSize: SMALL_FONT_SIZE - 1,
+          }}
+        >
+          {device.idleService.unit} ·{" "}
+          {device.idleService.error
+            ? device.idleService.error
+            : device.idleService.startInS !== null
+              ? `starts in ${formatDuration(device.idleService.startInS)}`
+              : device.idleService.state}
+        </Text>
+      ) : null}
+    </View>
+  );
+}
+
+function fleetSubtitle(data: GpuBrokerState): string {
+  const counts = { leased: 0, shared: 0, free: 0, unleased: 0, offline: 0 };
+  for (const d of data.devices) {
+    counts[d.status] += 1;
+  }
+  const parts: string[] = [];
+  const active = counts.leased + counts.shared;
+  if (active > 0) parts.push(`${active} leased`);
+  if (counts.free > 0) parts.push(`${counts.free} free`);
+  if (counts.unleased > 0) parts.push(`${counts.unleased} unleased`);
+  if (counts.offline > 0) parts.push(`${counts.offline} offline`);
+  if (data.queue.length > 0) parts.push(`${data.queue.length} queued`);
+  return parts.length > 0 ? parts.join(" · ") : "No devices";
+}
+
+function GpuPopover({ theme, layout }: PluginPopoverProps) {
+  const { data } = useGpuBrokerState();
+  const rootStyle: ViewStyle = {
+    gap: 10,
+    padding: layout.compact ? 16 : 12,
+    minWidth: layout.compact ? undefined : 300,
+    maxWidth: layout.compact ? undefined : 360,
+    backgroundColor: theme.colors.surface1,
+  };
+
+  if (!data) {
+    return (
+      <View style={rootStyle}>
+        <Text style={{ color: theme.colors.foregroundMuted, fontSize: FONT_SIZE }}>Loading...</Text>
+      </View>
+    );
+  }
+
+  return (
+    <View style={rootStyle}>
+      <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+        <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+            <Icon icon={GPU_ICON} size={ICON_SIZE} color={theme.colors.foregroundMuted} />
+            <Text style={{ color: theme.colors.foreground, fontSize: FONT_SIZE + 1, fontWeight: "600" }}>
+              GPU Broker
+            </Text>
+          </View>
+          <Text style={{ color: theme.colors.foregroundMuted, fontSize: SMALL_FONT_SIZE }}>
+            {fleetSubtitle(data)}
+          </Text>
+        </View>
+        {data.dashboardUrl ? (
+          <Pressable
+            accessibilityRole="link"
+            accessibilityLabel="Open GPU Broker dashboard"
+            onPress={() => {
+              void openExternalUrl(data.dashboardUrl);
+            }}
+            style={({ hovered }: PressableStateCallbackType & { hovered?: boolean }) => ({
+              flexDirection: "row",
+              alignItems: "center",
+              gap: 4,
+              paddingHorizontal: 8,
+              paddingVertical: 5,
+              borderRadius: 6,
+              borderWidth: 1,
+              borderColor: theme.colors.border,
+              backgroundColor: hovered ? theme.colors.surface2 : theme.colors.surface0,
+            })}
+          >
+            <Text style={{ color: theme.colors.foreground, fontSize: SMALL_FONT_SIZE }}>
+              Dashboard
+            </Text>
+            <Icon name="ExternalLink" size={11} color={theme.colors.foregroundMuted} />
+          </Pressable>
+        ) : null}
+      </View>
+
+      {data.error ? (
+        <View
+          style={{
+            padding: 8,
+            borderRadius: 6,
+            borderWidth: 1,
+            borderColor: theme.colors.statusDanger,
+            backgroundColor: theme.colors.surface0,
+          }}
+        >
+          <Text style={{ color: theme.colors.statusDanger, fontSize: SMALL_FONT_SIZE }}>
+            {data.error}
+          </Text>
+        </View>
+      ) : null}
+
+      <ScrollView
+        style={layout.compact ? undefined : { maxHeight: 460 }}
+        contentContainerStyle={{ gap: 8 }}
+      >
+        {data.devices.map((device) => (
+          <DeviceCard
+            key={device.id}
+            theme={theme}
+            device={device}
+            localHost={data.server ?? data.hostname}
+          />
+        ))}
+
+        {data.queue.length > 0 ? (
+          <View
+            style={{
+              gap: 6,
+              padding: 10,
+              borderRadius: 8,
+              borderWidth: 1,
+              borderColor: theme.colors.border,
+              backgroundColor: theme.colors.surface0,
+            }}
+          >
+            <Text style={{ color: theme.colors.statusWarning, fontSize: SMALL_FONT_SIZE, fontWeight: "600" }}>
+              Queue ({data.queue.length})
+            </Text>
+            {data.queue.map((item) => (
+              <View key={item.id} style={{ gap: 1 }}>
+                <View style={{ flexDirection: "row", justifyContent: "space-between", gap: 6 }}>
+                  <Text
+                    numberOfLines={1}
+                    style={{ flex: 1, color: theme.colors.foreground, fontSize: SMALL_FONT_SIZE }}
+                  >
+                    {item.holder}
+                  </Text>
+                  <Text style={{ color: theme.colors.foregroundMuted, fontSize: SMALL_FONT_SIZE - 1 }}>
+                    {item.deviceSelector ?? "any"}
+                    {item.shared && item.memGb !== null ? ` · ${item.memGb} GB` : ""}
+                  </Text>
+                </View>
+                {item.purpose ? (
+                  <Text
+                    numberOfLines={1}
+                    style={{ color: theme.colors.foregroundMuted, fontSize: SMALL_FONT_SIZE - 1 }}
+                  >
+                    {item.purpose}
+                  </Text>
+                ) : null}
+              </View>
+            ))}
+          </View>
+        ) : null}
+      </ScrollView>
+    </View>
+  );
+}

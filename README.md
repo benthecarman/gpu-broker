@@ -128,6 +128,14 @@ command = "gpu-broker"
 args = ["mcp"]
 ```
 
+### Paseo sidebar plugin
+
+The `paseo-plugin/` directory contains a Paseo plugin that shows live GPU utilization, VRAM bars, and lease status in the sidebar footer, with a detail popover and a link to the web dashboard:
+
+```bash
+paseo plugin install /home/ben/projects/gpu-broker/paseo-plugin
+```
+
 ### Antigravity
 
 Antigravity lazy-loads MCP servers by default: it caches `instructions.md` and each tool schema to disk and shows only bare tool names in the initial prompt. To put the tool descriptions directly into context, mark the four tools as eager in `~/.gemini/config/mcp_config.json`:

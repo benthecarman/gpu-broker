@@ -1,0 +1,8 @@
+{
+  "id": "gpu-broker",
+  "name": "GPU Broker",
+  "description": "Live GPU utilization, memory, and leases from gpu-broker in the sidebar footer",
+  "requirements": {
+    "paseo": ">=0.19.2"
+  }
+}
