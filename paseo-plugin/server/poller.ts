@@ -31,6 +31,7 @@ interface RawProcess {
   user?: unknown;
   mem_mb?: unknown;
   elapsed_s?: unknown;
+  cwd?: unknown;
   idle_service?: unknown;
   before_lease?: unknown;
 }
@@ -316,6 +317,7 @@ function normalizeProcess(raw: RawProcess): GpuProcess {
     user: asNullableString(raw.user),
     memMb: asNullableNumber(raw.mem_mb),
     elapsedS: asNullableNumber(raw.elapsed_s),
+    cwd: asNullableString(raw.cwd),
     idleService: asBool(raw.idle_service),
     beforeLease: asBool(raw.before_lease),
   };

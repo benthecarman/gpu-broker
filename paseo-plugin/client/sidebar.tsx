@@ -2,8 +2,11 @@ import type { PluginTheme } from "@getpaseo/plugin";
 import {
   openExternalUrl,
   useRpc,
+  useWorkspace,
+  useWorkspaces,
   type PluginPopoverProps,
   type PluginSidebarItemProps,
+  type WorkspaceRef,
 } from "@getpaseo/plugin/client";
 import { Icon, ScrollView } from "@getpaseo/plugin/client/ui";
 import { useQuery } from "@tanstack/react-query";
@@ -14,6 +17,7 @@ import {
   type GpuBrokerState,
   type GpuDevice,
   type GpuLease,
+  type GpuProcess,
 } from "../shared/schema";
 import {
   deviceMemPercent,
@@ -31,6 +35,7 @@ import {
   type Severity,
 } from "./format";
 import { deviceIcon, GPU_ICON } from "./icons";
+import { buildWorkspaceLink, matchesProcessWorkspace } from "./workspace-link";
 
 // Matches host-monitor's footer geometry so both rows align cleanly.
 const ICON_SIZE = 14;
@@ -403,14 +408,142 @@ function LeaseSummary({ theme, lease }: { theme: PluginTheme; lease: GpuLease })
   );
 }
 
+function WorkspaceProcessRow({
+  theme,
+  proc,
+  workspaceRef,
+  tags,
+  onNavigate,
+}: {
+  theme: PluginTheme;
+  proc: GpuProcess;
+  workspaceRef: WorkspaceRef;
+  tags: readonly string[];
+  onNavigate: () => void;
+}) {
+  const workspace = useWorkspace(workspaceRef);
+  const displayName = workspace?.title?.trim() || workspace?.name || proc.label;
+
+  return (
+    <Pressable
+      accessibilityRole="link"
+      accessibilityLabel={`Open workspace ${displayName}`}
+      onPress={() => {
+        if (!workspace) return;
+        void openExternalUrl(buildWorkspaceLink(workspace.hostId, workspace.id));
+        onNavigate();
+      }}
+      style={({ hovered }: PressableStateCallbackType & { hovered?: boolean }) => ({
+        flexDirection: "row",
+        alignItems: "center",
+        justifyContent: "space-between",
+        gap: 6,
+        paddingHorizontal: 4,
+        paddingVertical: 2,
+        marginHorizontal: -4,
+        borderRadius: 4,
+        backgroundColor: hovered ? theme.colors.surface2 : undefined,
+      })}
+    >
+      <View style={{ flex: 1, minWidth: 0, flexDirection: "row", alignItems: "center", gap: 3 }}>
+        <Text
+          numberOfLines={1}
+          ellipsizeMode="middle"
+          style={{
+            flexShrink: 1,
+            color: theme.colors.accent,
+            fontSize: SMALL_FONT_SIZE - 1,
+          }}
+        >
+          {displayName}
+        </Text>
+        <Icon name="ArrowUpRight" size={10} color={theme.colors.accent} />
+      </View>
+      {tags.length > 0 ? (
+        <Text
+          numberOfLines={1}
+          style={{
+            color: theme.colors.foregroundMuted,
+            fontSize: SMALL_FONT_SIZE - 1,
+            fontVariant: ["tabular-nums"],
+          }}
+        >
+          {tags.join(" · ")}
+        </Text>
+      ) : null}
+    </Pressable>
+  );
+}
+
+function ProcessRow({
+  theme,
+  proc,
+  onNavigate,
+}: {
+  theme: PluginTheme;
+  proc: GpuProcess;
+  onNavigate: () => void;
+}) {
+  const matchedWorkspaces = useWorkspaces({
+    where: (ws) => matchesProcessWorkspace(proc, ws),
+  });
+
+  const tags: string[] = [];
+  if (proc.memMb !== null) tags.push(formatMemMb(proc.memMb));
+  if (proc.elapsedS !== null) tags.push(formatDuration(proc.elapsedS));
+  if (proc.idleService) tags.push("idle");
+
+  if (matchedWorkspaces.length > 0) {
+    return (
+      <WorkspaceProcessRow
+        theme={theme}
+        proc={proc}
+        workspaceRef={matchedWorkspaces[0]}
+        tags={tags}
+        onNavigate={onNavigate}
+      />
+    );
+  }
+
+  return (
+    <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 6 }}>
+      <Text
+        numberOfLines={1}
+        ellipsizeMode="middle"
+        style={{
+          flex: 1,
+          color: proc.idleService ? theme.colors.foregroundMuted : theme.colors.foreground,
+          fontSize: SMALL_FONT_SIZE - 1,
+        }}
+      >
+        {proc.label}
+      </Text>
+      {tags.length > 0 ? (
+        <Text
+          numberOfLines={1}
+          style={{
+            color: theme.colors.foregroundMuted,
+            fontSize: SMALL_FONT_SIZE - 1,
+            fontVariant: ["tabular-nums"],
+          }}
+        >
+          {tags.join(" · ")}
+        </Text>
+      ) : null}
+    </View>
+  );
+}
+
 function DeviceCard({
   theme,
   device,
   localHost,
+  onNavigate,
 }: {
   theme: PluginTheme;
   device: GpuDevice;
   localHost: string;
+  onNavigate: () => void;
 }) {
   const utilPct = device.utilPct ?? 0;
   const memPct = deviceMemPercent(device);
@@ -553,42 +686,14 @@ function DeviceCard({
 
       {device.processes.length > 0 ? (
         <View style={{ gap: 3 }}>
-          {device.processes.slice(0, 4).map((proc) => {
-            const tags: string[] = [];
-            if (proc.memMb !== null) tags.push(formatMemMb(proc.memMb));
-            if (proc.elapsedS !== null) tags.push(formatDuration(proc.elapsedS));
-            if (proc.idleService) tags.push("idle");
-            return (
-              <View
-                key={`${proc.pid}-${proc.label}`}
-                style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 6 }}
-              >
-                <Text
-                  numberOfLines={1}
-                  ellipsizeMode="middle"
-                  style={{
-                    flex: 1,
-                    color: proc.idleService ? theme.colors.foregroundMuted : theme.colors.foreground,
-                    fontSize: SMALL_FONT_SIZE - 1,
-                  }}
-                >
-                  {proc.label}
-                </Text>
-                {tags.length > 0 ? (
-                  <Text
-                    numberOfLines={1}
-                    style={{
-                      color: theme.colors.foregroundMuted,
-                      fontSize: SMALL_FONT_SIZE - 1,
-                      fontVariant: ["tabular-nums"],
-                    }}
-                  >
-                    {tags.join(" · ")}
-                  </Text>
-                ) : null}
-              </View>
-            );
-          })}
+          {device.processes.slice(0, 4).map((proc) => (
+            <ProcessRow
+              key={`${proc.pid}-${proc.label}`}
+              theme={theme}
+              proc={proc}
+              onNavigate={onNavigate}
+            />
+          ))}
           {device.processes.length > 4 ? (
             <Text style={{ color: theme.colors.foregroundMuted, fontSize: SMALL_FONT_SIZE - 1 }}>
               +{device.processes.length - 4} more processes
@@ -636,7 +741,7 @@ function fleetSubtitle(data: GpuBrokerState): string {
   return parts.length > 0 ? parts.join(" · ") : "No devices";
 }
 
-function GpuPopover({ theme, layout }: PluginPopoverProps) {
+function GpuPopover({ theme, layout, close }: PluginPopoverProps) {
   const { data } = useGpuBrokerState();
   const rootStyle: ViewStyle = {
     gap: 10,
@@ -721,6 +826,7 @@ function GpuPopover({ theme, layout }: PluginPopoverProps) {
             theme={theme}
             device={device}
             localHost={data.server ?? data.hostname}
+            onNavigate={close}
           />
         ))}
 

@@ -50,6 +50,7 @@ export const gpuProcessSchema = z.object({
   user: z.string().nullable(),
   memMb: z.number().nullable(),
   elapsedS: z.number().nullable(),
+  cwd: z.string().nullable(),
   idleService: z.boolean(),
   beforeLease: z.boolean(),
 });

@@ -10,6 +10,7 @@ import {
   shortDeviceLabel,
 } from "../client/format";
 import { deviceIcon, GPU_ICON, SPARK_ICON } from "../client/icons";
+import { buildWorkspaceLink, matchesProcessWorkspace } from "../client/workspace-link";
 import {
   LOCAL_DEFAULT_URL,
   normalizeBrokerState,
@@ -34,6 +35,29 @@ describe("icons", () => {
         unifiedMemory: true,
       }),
     ).toBe(SPARK_ICON);
+  });
+});
+
+describe("workspace links", () => {
+  it("matches processes by cwd or paseo label and builds valid paseo:// links", () => {
+    const ws = {
+      directory: "/home/alice/.paseo/worktrees/26youn20/married-squirrel",
+      name: "married-squirrel",
+      projectId: "26youn20",
+    };
+    expect(
+      matchesProcessWorkspace({ cwd: ws.directory, label: "python3" }, ws),
+    ).toBe(true);
+    expect(
+      matchesProcessWorkspace({ cwd: `${ws.directory}/sub/dir`, label: "python3" }, ws),
+    ).toBe(true);
+    expect(
+      matchesProcessWorkspace({ cwd: null, label: "paseo:26youn20/married-squirrel" }, ws),
+    ).toBe(true);
+    expect(
+      matchesProcessWorkspace({ cwd: "/home/alice/other", label: "docker:local-model" }, ws),
+    ).toBe(false);
+    expect(buildWorkspaceLink("srv-1", "ws-42")).toBe("paseo://h/srv-1/workspace/ws-42");
   });
 });
 
