@@ -379,7 +379,7 @@ def serve(cfg: Config) -> None:
                 log.warning("cannot bind %s:%s yet (%s); retrying", addr, cfg.port, e)
                 time.sleep(5)
         host = f"[{addr}]" if ":" in addr else addr
-        log.info("dashboard on http://%s:%s/", host, cfg.port)
+        log.info("dashboard on http://%s:%s/ (MCP at /mcp)", host, cfg.port)
     for s in servers[1:]:
         threading.Thread(target=s.serve_forever, daemon=True).start()
     try:

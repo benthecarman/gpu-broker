@@ -15,6 +15,7 @@ import threading
 import time
 
 from . import config as config_mod
+from . import setup as setup_mod
 from .client import FALLBACK_URL, Client, default_url
 from .mcp import clock_time, describe_lease, describe_state, serve_stdio
 from .store import BrokerError
@@ -39,6 +40,24 @@ def main(argv=None) -> None:
 
     s = sub.add_parser("serve", help="run the daemon (dashboard, API, MCP over HTTP)")
     s.add_argument("-v", "--verbose", action="store_true")
+
+    s = sub.add_parser("init", help="auto-detect local/SSH GPUs and generate config.toml")
+    s.add_argument("--ssh", action="append", metavar="[NAME=]USER@HOST",
+                   help="also probe a remote host over SSH (repeatable)")
+    s.add_argument("--no-local", action="store_true", help="skip probing this machine")
+    s.add_argument("--bind", default="127.0.0.1", help="bind address or 'tailscale' (default: %(default)s)")
+    s.add_argument("--port", type=int, default=config_mod.DEFAULT_PORT, help="listen port (default: %(default)s)")
+    s.add_argument("--allowed-host", action="append", metavar="HOST",
+                   help="extra allowed Host/Origin name, e.g. a Tailscale Serve hostname (repeatable)")
+    s.add_argument("-o", "--output", help="output path (default: ~/.config/gpu-broker/config.toml)")
+    s.add_argument("--print", dest="print_only", action="store_true", help="print config to stdout instead of writing")
+    s.add_argument("--force", action="store_true", help="overwrite an existing config file")
+
+    s = sub.add_parser("install-service", help="install and start a systemd user service for gpu-broker")
+    s.add_argument("--print", dest="print_only", action="store_true", help="print the unit file without installing")
+    s.add_argument("--no-start", action="store_true", help="write the unit file without running systemctl")
+
+    sub.add_parser("doctor", help="check config, nvidia-smi, SSH hosts, and daemon reachability")
 
     sub.add_parser("mcp", help="run an MCP server on stdio that talks to the daemon")
 
@@ -97,6 +116,13 @@ def main(argv=None) -> None:
 
         serve(config_mod.load(args.config))
         return
+
+    if args.cmd == "init":
+        sys.exit(setup_mod.cmd_init(args))
+    if args.cmd == "install-service":
+        sys.exit(setup_mod.cmd_install_service(args))
+    if args.cmd == "doctor":
+        sys.exit(setup_mod.cmd_doctor(args))
 
     client = Client(args.url or default_url(args.config))
     if args.cmd == "mcp":

@@ -74,7 +74,7 @@ class DeviceConfig:
 
 @dataclass
 class Config:
-    bind: list[str] | str = "tailscale"
+    bind: list[str] | str = "127.0.0.1"
     port: int = DEFAULT_PORT
     state_dir: Path = field(default_factory=default_state_dir)
     default_ttl_minutes: float = 30
@@ -154,7 +154,7 @@ def parse(raw: dict) -> Config:
         raise ValueError("device ids must be unique")
     state_dir = server.get("state_dir")
     return Config(
-        bind=server.get("bind", "tailscale"),
+        bind=server.get("bind", "127.0.0.1"),
         port=int(server.get("port", DEFAULT_PORT)),
         state_dir=Path(os.path.expanduser(state_dir)) if state_dir else default_state_dir(),
         default_ttl_minutes=float(leases.get("default_ttl_minutes", 30)),
