@@ -90,19 +90,12 @@ export function matchesLeaseHolder(
 }
 
 /**
- * The lease a GPU process runs under, when that is the only reading: the device's only lease, or
- * among shared leases the one whose directory holds the process. Docker jobs have no cwd, so on a
- * shared device they stay unlinked rather than guess. Idle services and processes that were
- * already running when the lease was granted belong to nobody's lease.
+ * True when a lease on the device already links to this workspace, so a process row linking there
+ * would only repeat the lease card's workspace name.
  */
-export function leaseForProcess<Lease extends GpuLease>(
-  proc: Pick<GpuProcess, "cwd" | "idleService" | "beforeLease">,
-  leases: readonly Lease[],
-): Lease | null {
-  if (proc.idleService || proc.beforeLease || leases.length === 0) return null;
-  if (leases.length === 1) return leases[0];
-  if (!proc.cwd) return null;
-  const cwd = proc.cwd;
-  const holders = leases.filter((l) => l.cwd && isWithin(cwd, l.cwd));
-  return holders.length === 1 ? holders[0] : null;
+export function leaseLinksWorkspace(
+  leases: readonly (Pick<GpuLease, "holder"> & LeaseAttribution)[],
+  workspace: Pick<PluginWorkspaceSnapshot, "id" | "directory" | "name" | "title">,
+): boolean {
+  return leases.some((l) => matchesLeaseWorkspace(l, workspace) || matchesLeaseHolder(l, workspace));
 }

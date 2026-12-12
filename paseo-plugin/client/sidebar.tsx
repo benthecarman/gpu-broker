@@ -41,7 +41,7 @@ import { deviceIcon, GPU_ICON } from "./icons";
 import {
   buildAgentLink,
   buildWorkspaceLink,
-  leaseForProcess,
+  leaseLinksWorkspace,
   matchesLeaseHolder,
   matchesLeaseWorkspace,
   matchesProcessWorkspace,
@@ -456,15 +456,10 @@ function useLeaseTarget(lease: GpuLease): LeaseTarget | null {
 function TargetLink({
   theme,
   target,
-  text,
-  tags = [],
   onNavigate,
 }: {
   theme: PluginTheme;
   target: LeaseTarget;
-  /** Link text; defaults to the workspace or agent title. */
-  text?: string;
-  tags?: readonly string[];
   onNavigate: () => void;
 }) {
   return target.workspace ? (
@@ -472,16 +467,12 @@ function TargetLink({
       theme={theme}
       workspaceRef={target.workspace}
       agentRef={target.agent}
-      text={text}
-      tags={tags}
       onNavigate={onNavigate}
     />
   ) : target.agent ? (
     <AgentTargetLink
       theme={theme}
       agentRef={target.agent}
-      text={text}
-      tags={tags}
       onNavigate={onNavigate}
     />
   ) : null;
@@ -491,15 +482,11 @@ function WorkspaceTargetLink({
   theme,
   workspaceRef,
   agentRef,
-  text,
-  tags,
   onNavigate,
 }: {
   theme: PluginTheme;
   workspaceRef: WorkspaceRef;
   agentRef: AgentRef | null;
-  text?: string;
-  tags: readonly string[];
   onNavigate: () => void;
 }) {
   const workspace = useWorkspace(workspaceRef);
@@ -508,14 +495,14 @@ function WorkspaceTargetLink({
   return (
     <LinkRow
       theme={theme}
-      text={text ?? title}
+      text={title}
       accessibilityLabel={`Open workspace ${title}`}
       url={
         agentRef
           ? buildAgentLink(agentRef.hostId, agentRef.id)
           : buildWorkspaceLink(workspace.hostId, workspace.id)
       }
-      tags={tags}
+      tags={[]}
       onNavigate={onNavigate}
     />
   );
@@ -524,14 +511,10 @@ function WorkspaceTargetLink({
 function AgentTargetLink({
   theme,
   agentRef,
-  text,
-  tags,
   onNavigate,
 }: {
   theme: PluginTheme;
   agentRef: AgentRef;
-  text?: string;
-  tags: readonly string[];
   onNavigate: () => void;
 }) {
   const agent = useAgent(agentRef);
@@ -539,10 +522,10 @@ function AgentTargetLink({
   return (
     <LinkRow
       theme={theme}
-      text={text ?? title}
+      text={title}
       accessibilityLabel={`Open agent ${title}`}
       url={buildAgentLink(agentRef.hostId, agentRef.id)}
-      tags={tags}
+      tags={[]}
       onNavigate={onNavigate}
     />
   );
@@ -618,17 +601,24 @@ function WorkspaceProcessRow({
   theme,
   proc,
   workspaceRef,
+  leases,
   tags,
   onNavigate,
 }: {
   theme: PluginTheme;
   proc: GpuProcess;
   workspaceRef: WorkspaceRef;
+  leases: readonly GpuLease[];
   tags: readonly string[];
   onNavigate: () => void;
 }) {
   const workspace = useWorkspace(workspaceRef);
   const displayName = workspace?.title?.trim() || workspace?.name || proc.label;
+  // The lease card above already links to this workspace and the VRAM bar shows the memory, so
+  // the row would add nothing.
+  if (workspace !== null && leaseLinksWorkspace(leases, workspace)) {
+    return null;
+  }
 
   return (
     <LinkRow
@@ -639,29 +629,6 @@ function WorkspaceProcessRow({
       tags={tags}
       onNavigate={onNavigate}
     />
-  );
-}
-
-/** A process with no cwd of its own (such as a Docker job) linked through the lease it runs under. */
-function LeaseProcessRow({
-  theme,
-  proc,
-  lease,
-  tags,
-  onNavigate,
-}: {
-  theme: PluginTheme;
-  proc: GpuProcess;
-  lease: GpuLease;
-  tags: readonly string[];
-  onNavigate: () => void;
-}) {
-  const target = useLeaseTarget(lease);
-  if (!target) {
-    return <PlainProcessRow theme={theme} proc={proc} tags={tags} />;
-  }
-  return (
-    <TargetLink theme={theme} target={target} text={proc.label} tags={tags} onNavigate={onNavigate} />
   );
 }
 
@@ -730,16 +697,10 @@ function ProcessRow({
         theme={theme}
         proc={proc}
         workspaceRef={matchedWorkspaces[0]}
+        leases={leases}
         tags={tags}
         onNavigate={onNavigate}
       />
-    );
-  }
-
-  const lease = leaseForProcess(proc, leases);
-  if (lease) {
-    return (
-      <LeaseProcessRow theme={theme} proc={proc} lease={lease} tags={tags} onNavigate={onNavigate} />
     );
   }
 

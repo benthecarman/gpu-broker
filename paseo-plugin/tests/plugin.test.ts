@@ -15,7 +15,7 @@ import {
   buildAgentLink,
   buildWorkspaceLink,
   isAttributed,
-  leaseForProcess,
+  leaseLinksWorkspace,
   matchesLeaseHolder,
   matchesLeaseWorkspace,
   matchesProcessWorkspace,
@@ -131,20 +131,19 @@ describe("lease links", () => {
     );
   });
 
-  it("puts a Docker job with no cwd under the device's only lease", () => {
-    const docker = { cwd: null, idleService: false, beforeLease: false };
-    const only = lease({ paseoAgentId: "agent-1" });
-    expect(leaseForProcess(docker, [only])).toBe(only);
-    expect(leaseForProcess({ ...docker, idleService: true }, [only])).toBeNull();
-    expect(leaseForProcess({ ...docker, beforeLease: true }, [only])).toBeNull();
-    expect(leaseForProcess(docker, [])).toBeNull();
-
-    // Shared leases: only a cwd can tell whose a process is.
-    const a = lease({ id: "L-a", shared: true, cwd: "/work/a" });
-    const b = lease({ id: "L-b", shared: true, cwd: "/work/b" });
-    expect(leaseForProcess(docker, [a, b])).toBeNull();
-    expect(leaseForProcess({ ...docker, cwd: "/work/b/run" }, [a, b])).toBe(b);
-    expect(leaseForProcess({ ...docker, cwd: "/elsewhere" }, [a, b])).toBeNull();
+  it("knows when a process's workspace is already shown on a lease", () => {
+    const hungryQuail = {
+      id: "wks_e3af25a14594b963",
+      directory: "/home/ben/.paseo/worktrees/26youn20/hungry-quail",
+      name: "hungry-quail",
+      title: "Aggregate refusal-reduction findings and plan",
+    };
+    const attributed = lease({ holder: "spellbreaker-wave1-ratchet", paseoWorkspaceId: hungryQuail.id });
+    expect(leaseLinksWorkspace([attributed], hungryQuail)).toBe(true);
+    expect(leaseLinksWorkspace([lease({ cwd: `${hungryQuail.directory}/runs` })], hungryQuail)).toBe(true);
+    expect(leaseLinksWorkspace([lease({ holder: "hungry-quail" })], hungryQuail)).toBe(true);
+    expect(leaseLinksWorkspace([lease({ paseoWorkspaceId: "wks_other" })], hungryQuail)).toBe(false);
+    expect(leaseLinksWorkspace([], hungryQuail)).toBe(false);
   });
 });
 
