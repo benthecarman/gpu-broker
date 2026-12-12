@@ -142,7 +142,11 @@ The server speaks MCP `2026-07-28` alongside the older handshake versions (`2025
 
 ## Paseo sidebar plugin
 
-The [`paseo-plugin/`](paseo-plugin/) directory contains a [Paseo](https://paseo.sh) plugin that shows live GPU utilization, VRAM bars, and lease status in Paseo's sidebar footer. Clicking the row opens a detail popover with compute sparklines, active leases, running processes (clicking a Paseo job jumps straight to its workspace), and a link to the web dashboard:
+The [`paseo-plugin/`](paseo-plugin/) directory contains a [Paseo](https://paseo.sh) plugin that shows live GPU utilization, VRAM bars, and lease status in Paseo's sidebar footer. Clicking the row opens a detail popover with compute sparklines, active leases, running processes (clicking a Paseo job jumps straight to its workspace), and a link to the web dashboard.
+
+The plugin also gives each Paseo agent its own `gpu-broker` MCP server, which tells the broker which agent and workspace took a lease. The popover then links each lease, and the jobs running under it (including Docker containers, which have no working directory), to that agent. This server replaces an MCP server named `gpu-broker` in the agent's own Claude Code or Codex config for that session, so the tools aren't listed twice. Turn it off under Settings -> GPU Broker -> Link leases to agents.
+
+To install it:
 
 ```bash
 paseo plugin install git:benthecarman/gpu-broker:paseo-plugin
@@ -270,6 +274,7 @@ A request and the lease it becomes share one id (`L-1a2b3c4d`). Its state moves 
 - Every waiting request and active lease has a TTL (30 minutes by default, 24 hours max). Renewing resets it. If a holder stops renewing, the lease expires and the next waiter gets the device.
 - The ETA is advisory; past the ETA the dashboard shows "Past ETA".
 - Offline devices are not handed out. After a daemon restart, every live lease gets at least 5 more minutes of grace time.
+- A lease can record who took it beyond the free-text `holder`: `paseo_agent_id`, `paseo_workspace_id`, and `cwd`. MCP clients send them as `X-Paseo-Agent-Id`, `X-Paseo-Workspace-Id`, and `X-Paseo-Cwd` headers (values that aren't ASCII as `=?base64?...?=`), which the Paseo plugin adds for each agent. The stdio server and the CLI read Paseo's `PASEO_AGENT_ID`, `PASEO_WORKSPACE_ID`, and `PASEO_AGENT_CWD`. A renewal fills them in on a lease that has none, but never changes them.
 
 #### Shared leases
 
@@ -289,9 +294,9 @@ Other than configured idle services, a lease is cooperative: the broker never ki
 |---|---|
 | `GET /api/state` | devices (live telemetry, `leases`, `status`, `shared_room_gb`), queue, recent history, optional `public_url` |
 | `GET /api/devices` | devices list only |
-| `POST /api/leases` | `{holder, purpose, device?, min_mem_gb?, mem_gb?, shared?, eta_minutes?, ttl_minutes?, queue?}`. Returns 409 if `queue` is false and nothing is free. |
+| `POST /api/leases` | `{holder, purpose, device?, min_mem_gb?, mem_gb?, shared?, eta_minutes?, ttl_minutes?, queue?, paseo_agent_id?, paseo_workspace_id?, cwd?}`. Returns 409 if `queue` is false and nothing is free. |
 | `GET /api/leases/<id>` | one lease or queued request |
-| `POST /api/leases/<id>/renew` | `{eta_minutes?, ttl_minutes?, purpose?}`. Returns 409 once ended. |
+| `POST /api/leases/<id>/renew` | `{eta_minutes?, ttl_minutes?, purpose?, paseo_agent_id?, paseo_workspace_id?, cwd?}`. Returns 409 once ended. |
 | `POST /api/leases/<id>/release` | `{reason?}` |
 | `POST /mcp` | MCP JSON-RPC (Streamable HTTP, JSON responses) |
 | `GET /healthz` | `{"ok": true}` |

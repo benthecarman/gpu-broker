@@ -390,3 +390,53 @@ def test_old_database_gets_the_new_columns(tmp_path, clock):
     s.set_devices(live())
     assert s.get("L-00000001")["shared"] is False
     assert s.request("b", "x", device="rtx5090", shared=True, mem_gb=2)["state"] == "waiting"
+
+
+def test_previous_release_database_gains_attribution_without_data_loss(tmp_path, clock):
+    import sqlite3
+
+    # The schema as of the release that added shared leases.
+    path = str(tmp_path / "prev.db")
+    db = sqlite3.connect(path)
+    db.executescript(
+        "CREATE TABLE leases (id TEXT PRIMARY KEY, holder TEXT NOT NULL, purpose TEXT NOT NULL,"
+        " selector TEXT NOT NULL, min_mem_gb REAL NOT NULL DEFAULT 0, shared INTEGER NOT NULL DEFAULT 0,"
+        " mem_gb REAL, duration_s REAL, ttl_s REAL NOT NULL, state TEXT NOT NULL, device TEXT,"
+        " created_at REAL NOT NULL, granted_at REAL, eta REAL, expires_at REAL NOT NULL, ended_at REAL,"
+        " end_reason TEXT);"
+        f"INSERT INTO leases VALUES ('L-00000001','qwen4-expert-study-p2','vllm','rtx5090',0,0,NULL,NULL,600,"
+        f"'active','rtx5090',{clock.t},{clock.t},NULL,{clock.t + 600},NULL,NULL);"
+    )
+    db.commit()
+    db.close()
+    s = Store(path, clock=clock)
+    s.set_devices(devices())
+    old = s.get("L-00000001")
+    assert old["holder"] == "qwen4-expert-study-p2" and old["state"] == "active"
+    assert old["paseo_agent_id"] is None and old["paseo_workspace_id"] is None and old["cwd"] is None
+    # Opening it again doesn't try to add the columns twice.
+    Store(path, clock=clock)
+
+
+def test_lease_records_attribution(store):
+    lease = store.request("agent-1", "train", device="rtx5090", paseo_agent_id=" agent-123 ",
+                          paseo_workspace_id="wks_1", cwd="/home/a/.paseo/worktrees/p/w")
+    assert lease["paseo_agent_id"] == "agent-123"
+    assert lease["paseo_workspace_id"] == "wks_1"
+    assert lease["cwd"] == "/home/a/.paseo/worktrees/p/w"
+    assert store.snapshot()["active"][0]["paseo_workspace_id"] == "wks_1"
+
+    plain = store.request("cli", "train", device="rtx5060ti", paseo_agent_id="", cwd=None)
+    assert plain["state"] == "active"
+    assert plain["paseo_agent_id"] is None and plain["cwd"] is None
+
+    with pytest.raises(BrokerError):
+        store.request("x", "y", device="spark", cwd="/" * 1001)
+
+
+def test_renew_fills_in_missing_attribution_but_never_overwrites(store):
+    lease = store.request("agent-1", "train", device="rtx5090")
+    renewed = store.renew(lease["id"], paseo_agent_id="agent-123", paseo_workspace_id="wks_1")
+    assert renewed["paseo_agent_id"] == "agent-123" and renewed["paseo_workspace_id"] == "wks_1"
+    renewed = store.renew(lease["id"], paseo_agent_id="someone-else", cwd="/tmp")
+    assert renewed["paseo_agent_id"] == "agent-123" and renewed["cwd"] is None

@@ -14,11 +14,12 @@ from __future__ import annotations
 import base64
 import binascii
 import json
+import os
 import sys
 import time
 
 from . import __version__
-from .store import BrokerError
+from .store import ATTRIBUTION, BrokerError
 
 MODERN_VERSIONS = ["2026-07-28"]
 LEGACY_VERSIONS = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"]
@@ -28,6 +29,20 @@ META_VERSION = "io.modelcontextprotocol/protocolVersion"
 META_SERVER_INFO = "io.modelcontextprotocol/serverInfo"
 SERVER_INFO = {"name": "gpu-broker", "version": __version__}
 CACHE_TTL_MS = 3_600_000  # the tool list only changes with a new release
+
+# Who is calling, as the MCP client's config says, for the lease's
+# attribution. The Paseo plugin adds these headers to the gpu-broker MCP
+# server it gives each agent; the stdio server reads Paseo's environment.
+ATTRIBUTION_HEADERS = {
+    "X-Paseo-Agent-Id": "paseo_agent_id",
+    "X-Paseo-Workspace-Id": "paseo_workspace_id",
+    "X-Paseo-Cwd": "cwd",
+}
+ATTRIBUTION_ENV = {
+    "PASEO_AGENT_ID": "paseo_agent_id",
+    "PASEO_WORKSPACE_ID": "paseo_workspace_id",
+    "PASEO_AGENT_CWD": "cwd",
+}
 
 HEADER_MISMATCH = -32020
 UNSUPPORTED_VERSION = -32022
@@ -250,9 +265,32 @@ class McpError(Exception):
         self.status, self.code, self.message, self.data = status, code, message, data
 
 
+def attribution_from_env(environ=None) -> dict:
+    """Attribution for a caller started by a Paseo agent, from its environment."""
+    environ = os.environ if environ is None else environ
+    out = {field: environ[var].strip() for var, field in ATTRIBUTION_ENV.items() if environ.get(var, "").strip()}
+    if out and "cwd" not in out:
+        out["cwd"] = os.getcwd()
+    return out
+
+
+def attribution_from_headers(headers) -> dict:
+    if headers is None:
+        return {}
+    out = {}
+    for name, field in ATTRIBUTION_HEADERS.items():
+        value = headers.get(name)
+        value = _decode_header(value.strip()) if value else None
+        if value:
+            out[field] = value
+    return out
+
+
 class McpHandler:
-    def __init__(self, call):
+    def __init__(self, call, attribution: dict | None = None):
         self.call = call
+        # For stdio, where the whole process serves one caller.
+        self.attribution = attribution or {}
 
     def handle(self, msg, headers=None) -> tuple[int, dict | list | None]:
         """Answer one JSON-RPC message, or a legacy batch.
@@ -272,19 +310,20 @@ class McpHandler:
             return 202, None
         meta = params.get("_meta")
         version = meta.get(META_VERSION) if isinstance(meta, dict) else None
+        caller = {**self.attribution, **attribution_from_headers(headers)}
         try:
             if version is None or version in LEGACY_VERSIONS:
-                result = self._legacy(method, params)
+                result = self._legacy(method, params, caller)
             else:
                 _check_modern(method, params, version, headers)
-                result = self._modern(method, params)
+                result = self._modern(method, params, caller)
         except McpError as e:
             return e.status, _error(mid, e.code, e.message, e.data)
         except Exception as e:  # noqa: BLE001
             return 200, _error(mid, -32603, f"internal error: {e}")
         return 200, {"jsonrpc": "2.0", "id": mid, "result": result}
 
-    def _legacy(self, method: str, params: dict) -> dict:
+    def _legacy(self, method: str, params: dict, caller: dict) -> dict:
         if method == "initialize":
             asked = params.get("protocolVersion")
             return {
@@ -298,10 +337,10 @@ class McpHandler:
         if method == "tools/list":
             return {"tools": TOOLS}
         if method == "tools/call":
-            return self.call_tool(params.get("name"), params.get("arguments") or {})
+            return self.call_tool(params.get("name"), params.get("arguments") or {}, caller)
         raise McpError(200, -32601, f"method not found: {method}")
 
-    def _modern(self, method: str, params: dict) -> dict:
+    def _modern(self, method: str, params: dict, caller: dict) -> dict:
         if method == "server/discover":
             result = {
                 "supportedVersions": SUPPORTED_VERSIONS,
@@ -313,23 +352,26 @@ class McpHandler:
         elif method == "tools/list":
             result = {"tools": TOOLS, "ttlMs": CACHE_TTL_MS, "cacheScope": "public"}
         elif method == "tools/call":
-            result = self.call_tool(params.get("name"), params.get("arguments") or {})
+            result = self.call_tool(params.get("name"), params.get("arguments") or {}, caller)
         else:
             raise McpError(404, -32601, f"method not found: {method}")
         return {"resultType": "complete", **result, "_meta": {META_SERVER_INFO: SERVER_INFO}}
 
-    def call_tool(self, name: str, args: dict) -> dict:
+    def call_tool(self, name: str, args: dict, caller: dict | None = None) -> dict:
+        # Attribution comes from the transport, not from what the model typed.
+        args = {k: v for k, v in args.items() if k not in ATTRIBUTION}
+        caller = caller or {}
         try:
             if name == "list_gpus":
                 state = self.call("GET", "/api/state", None)
                 text = describe_state(state)
                 data = {"devices": [_slim(d) for d in state["devices"]], "queue": state["queue"]}
             elif name == "request_gpu":
-                lease = self.call("POST", "/api/leases", args)
+                lease = self.call("POST", "/api/leases", {**args, **caller})
                 text, data = describe_lease(lease), lease
             elif name == "renew_gpu_lease":
                 lid = _lease_id(args)
-                body = {k: v for k, v in args.items() if k != "lease_id"}
+                body = {**{k: v for k, v in args.items() if k != "lease_id"}, **caller}
                 lease = self.call("POST", f"/api/leases/{lid}/renew", body)
                 text, data = describe_lease(lease), lease
             elif name == "release_gpu":
@@ -425,10 +467,10 @@ def _error(mid, code: int, message: str, data=None) -> dict:
     return {"jsonrpc": "2.0", "id": mid, "error": err}
 
 
-def serve_stdio(call, stdin=None, stdout=None) -> None:
+def serve_stdio(call, stdin=None, stdout=None, attribution: dict | None = None) -> None:
     stdin = stdin or sys.stdin
     stdout = stdout or sys.stdout
-    handler = McpHandler(call)
+    handler = McpHandler(call, attribution)
     for line in stdin:
         line = line.strip()
         if not line:

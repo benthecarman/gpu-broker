@@ -74,8 +74,10 @@ def raw(url, method, path, body=None, headers=None):
     return resp.status, data
 
 
-def cli(url, *args, **kw):
-    env = dict(os.environ, PYTHONPATH=SRC, GPU_BROKER_HOLDER="cli-test")
+def cli(url, *args, env_extra=None, **kw):
+    # Tests may run inside a Paseo agent; don't let its identity leak in.
+    env = {k: v for k, v in os.environ.items() if not k.startswith("PASEO_")}
+    env.update(PYTHONPATH=SRC, GPU_BROKER_HOLDER="cli-test", **(env_extra or {}))
     return subprocess.run(
         [sys.executable, "-m", "gpu_broker", "--url", url, *args],
         capture_output=True, text=True, env=env, timeout=60, **kw,
@@ -477,3 +479,58 @@ def test_cli_run_shared_sets_memory_budget(server):
     assert p.returncode == 0, p.stderr
     assert "MEM=4 FRAC=0.25" in p.stdout
     assert "SHARED" in p.stderr
+
+
+def lease_on(url, device):
+    _, body = raw(url, "GET", "/api/state")
+    dev = next(d for d in json.loads(body)["devices"] if d["id"] == device)
+    return dev["lease"]
+
+
+PASEO_HEADERS = {"X-Paseo-Agent-Id": "agent-123", "X-Paseo-Workspace-Id": "wks_abc",
+                 # Paths that aren't ASCII arrive base64-encoded, like Mcp-Name.
+                 "X-Paseo-Cwd": "=?base64?L2hvbWUvYS/DqXTDqQ==?="}
+
+
+def test_mcp_headers_attribute_the_lease(server):
+    # Legacy protocol, attributed by the headers the Paseo plugin adds.
+    msg = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
+        "name": "request_gpu", "arguments": {"holder": "qwen4-study", "purpose": "vllm", "device": "small",
+                                             # The model can't claim to be someone else.
+                                             "paseo_agent_id": "spoofed"}}}
+    status, body = raw(server, "POST", "/mcp", json.dumps(msg).encode(),
+                       {"Content-Type": "application/json", **PASEO_HEADERS})
+    assert status == 200 and not json.loads(body)["result"].get("isError")
+    lease = lease_on(server, "small")
+    assert lease["holder"] == "qwen4-study"
+    assert (lease["paseo_agent_id"], lease["paseo_workspace_id"], lease["cwd"]) == ("agent-123", "wks_abc", "/home/a/été")
+
+    # Modern protocol, same headers.
+    status, resp = modern_post(server, 2, "tools/call", {"name": "request_gpu", "arguments": {
+        "holder": "modern", "purpose": "p", "device": "big"}}, {"X-Paseo-Agent-Id": "agent-456"})
+    assert status == 200 and not resp["result"].get("isError")
+    assert lease_on(server, "big")["paseo_agent_id"] == "agent-456"
+
+
+def test_leases_without_attribution_are_unchanged(server):
+    _, resp = mcp_post(server, {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
+        "name": "request_gpu", "arguments": {"holder": "plain", "purpose": "p", "device": "small"}}})
+    assert not resp["result"].get("isError")
+    lease = lease_on(server, "small")
+    assert lease["holder"] == "plain"
+    assert lease["paseo_agent_id"] is None and lease["paseo_workspace_id"] is None and lease["cwd"] is None
+
+
+def test_stdio_mcp_and_cli_attribute_from_paseo_env(server):
+    env = {"PASEO_AGENT_ID": "agent-789", "PASEO_WORKSPACE_ID": "wks_env", "PASEO_AGENT_CWD": "/work/tree"}
+    msg = {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+           "params": {"name": "request_gpu", "arguments": {"holder": "stdio", "purpose": "p", "device": "big"}}}
+    proc = cli(server, "mcp", input=json.dumps(msg) + "\n", env_extra=env)
+    assert "ACTIVE on big" in proc.stdout
+    lease = lease_on(server, "big")
+    assert (lease["paseo_agent_id"], lease["paseo_workspace_id"], lease["cwd"]) == ("agent-789", "wks_env", "/work/tree")
+
+    proc = cli(server, "request", "-p", "cli", "-d", "small", "--json", env_extra={"PASEO_AGENT_ID": "agent-cli"},
+               cwd="/")
+    lease = json.loads(proc.stdout)
+    assert lease["paseo_agent_id"] == "agent-cli" and lease["cwd"] == "/"

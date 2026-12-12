@@ -17,7 +17,7 @@ import time
 from . import config as config_mod
 from . import setup as setup_mod
 from .client import FALLBACK_URL, Client, default_url
-from .mcp import clock_time, describe_lease, describe_state, serve_stdio
+from .mcp import attribution_from_env, clock_time, describe_lease, describe_state, serve_stdio
 from .store import BrokerError
 
 POLL_SECONDS = 5
@@ -126,7 +126,7 @@ def main(argv=None) -> None:
 
     client = Client(args.url or default_url(args.config))
     if args.cmd == "mcp":
-        serve_stdio(client.call)
+        serve_stdio(client.call, attribution=attribution_from_env())
         return
     # Treat SIGTERM and SIGHUP (systemd stop, `timeout`, a closed terminal)
     # like Ctrl-C, so the cleanup that cancels a queued request or releases
@@ -163,6 +163,7 @@ def cmd_request(client, args):
         "eta_minutes": args.eta,
         "ttl_minutes": args.ttl,
         "queue": not args.no_queue,
+        **attribution_from_env(),
     }
     lease = client.call("POST", "/api/leases", {k: v for k, v in body.items() if v is not None})
     if args.wait and lease["state"] == "waiting":
@@ -243,6 +244,7 @@ def cmd_run(client, args):
         "mem_gb": args.shared,
         "eta_minutes": args.eta,
         "ttl_minutes": args.ttl,
+        **attribution_from_env(),
     }
     lid = None
     stop = threading.Event()

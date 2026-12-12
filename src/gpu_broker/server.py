@@ -18,7 +18,7 @@ from .config import Config
 from .idle import IdleManager
 from .mcp import McpHandler
 from .probe import Monitor
-from .store import GRANT_SLACK_S, BrokerError, Store
+from .store import ATTRIBUTION, GRANT_SLACK_S, BrokerError, Store
 
 log = logging.getLogger(__name__)
 
@@ -27,8 +27,8 @@ FAVICON = Path(__file__).with_name("favicon.ico").read_bytes()
 MAX_BODY = 64 * 1024
 _LEASE_PATH = re.compile(r"^/api/leases/(L-[0-9a-f]+)(?:/(renew|release))?$")
 REQUEST_FIELDS = ("holder", "purpose", "device", "min_mem_gb", "eta_minutes", "ttl_minutes", "queue",
-                  "shared", "mem_gb")
-RENEW_FIELDS = ("eta_minutes", "ttl_minutes", "purpose")
+                  "shared", "mem_gb", *ATTRIBUTION)
+RENEW_FIELDS = ("eta_minutes", "ttl_minutes", "purpose", *ATTRIBUTION)
 
 
 class App:

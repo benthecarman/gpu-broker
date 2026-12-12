@@ -44,7 +44,10 @@ CREATE TABLE IF NOT EXISTS leases (
     eta         REAL,
     expires_at  REAL NOT NULL,
     ended_at    REAL,
-    end_reason  TEXT
+    end_reason  TEXT,
+    paseo_agent_id     TEXT,
+    paseo_workspace_id TEXT,
+    cwd                TEXT
 );
 CREATE INDEX IF NOT EXISTS leases_state ON leases(state, created_at);
 """
@@ -52,7 +55,15 @@ CREATE INDEX IF NOT EXISTS leases_state ON leases(state, created_at);
 ADDED_COLUMNS = {
     "shared": "INTEGER NOT NULL DEFAULT 0",
     "mem_gb": "REAL",
+    "paseo_agent_id": "TEXT",
+    "paseo_workspace_id": "TEXT",
+    "cwd": "TEXT",
 }
+# Who asked for a lease, when the caller's transport can tell us: the Paseo
+# agent and workspace it runs in, and its working directory. Holders name
+# themselves in free text; these let a UI link a lease back to its agent.
+# Each maps to its length limit.
+ATTRIBUTION = {"paseo_agent_id": 200, "paseo_workspace_id": 200, "cwd": 1000}
 
 
 class BrokerError(Exception):
@@ -155,7 +166,11 @@ class Store:
         queue: bool = True,
         shared: bool = False,
         mem_gb: float | None = None,
+        paseo_agent_id: str | None = None,
+        paseo_workspace_id: str | None = None,
+        cwd: str | None = None,
     ) -> dict:
+        attribution = _attribution(paseo_agent_id=paseo_agent_id, paseo_workspace_id=paseo_workspace_id, cwd=cwd)
         holder = _text(holder, "holder", 120)
         purpose = _text(purpose, "purpose", 500)
         selector = _text(device or "any", "device", 200)
@@ -182,9 +197,10 @@ class Store:
             lid = new_id()
             self.db.execute(
                 "INSERT INTO leases (id, holder, purpose, selector, min_mem_gb, shared, mem_gb, duration_s,"
-                " ttl_s, state, created_at, expires_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                " ttl_s, state, created_at, expires_at, paseo_agent_id, paseo_workspace_id, cwd)"
+                " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (lid, holder, purpose, selector, min_mem_gb, int(shared), mem_gb, duration_s, ttl_s,
-                 WAITING, now, now + ttl_s),
+                 WAITING, now, now + ttl_s, *(attribution.get(k) for k in ATTRIBUTION)),
             )
             self._tick(now)
             row = self._row(lid)
@@ -199,8 +215,12 @@ class Store:
         eta_minutes: float | None = None,
         ttl_minutes: float | None = None,
         purpose: str | None = None,
+        paseo_agent_id: str | None = None,
+        paseo_workspace_id: str | None = None,
+        cwd: str | None = None,
     ) -> dict:
         duration_s = _minutes(eta_minutes, "eta_minutes", 60 * 24 * 30)
+        attribution = _attribution(paseo_agent_id=paseo_agent_id, paseo_workspace_id=paseo_workspace_id, cwd=cwd)
         with self.lock:
             now = self.clock()
             self._tick(now)
@@ -218,6 +238,11 @@ class Store:
                     sets["eta"] = now + duration_s
                 else:
                     sets["duration_s"] = duration_s
+            # Fill in who holds a lease that was made without saying so, as
+            # when an agent's MCP client gained attribution mid-lease. Never
+            # overwrite: anyone may renew any lease.
+            if not any(row[k] for k in ATTRIBUTION):
+                sets.update(attribution)
             self._update(lease_id, sets)
             self._tick(now)
             return self._view(self._row(lease_id), now)
@@ -461,6 +486,17 @@ def _text(value, name: str, limit: int) -> str:
     if len(value) > limit:
         raise BrokerError(400, f"{name} is longer than {limit} characters")
     return value
+
+
+def _attribution(**fields) -> dict:
+    """The attribution fields that were given, checked; blank means not given."""
+    out = {}
+    for name, limit in ATTRIBUTION.items():
+        value = fields.get(name)
+        if value is None or (isinstance(value, str) and not value.strip()):
+            continue
+        out[name] = _text(value, name, limit)
+    return out
 
 
 def _number(value, name: str, lo: float, hi: float) -> float | None:
