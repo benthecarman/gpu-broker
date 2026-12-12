@@ -9,6 +9,7 @@ import {
   SettingsInput,
   SettingsSection,
   SettingsSelect,
+  SettingsSwitch,
   useToast,
 } from "@getpaseo/plugin/client/ui";
 import { useCallback, useEffect, useState } from "react";
@@ -131,6 +132,20 @@ export function GpuBrokerSettingsScreen({ theme }: PluginSurfaceProps) {
               if (Number.isInteger(parsed) && parsed >= 2 && parsed <= 60) {
                 void commit({ pollIntervalSec: parsed });
               }
+            }}
+          />
+        </SettingsCard>
+      </SettingsSection>
+
+      <SettingsSection title="Agents">
+        <SettingsCard>
+          <SettingsSwitch
+            label="Link leases to agents"
+            hint="Give each new Claude Code or Codex session a gpu-broker MCP server that tells the broker which agent and workspace asked, so leases and their jobs link back here. It replaces the user-level MCP server named gpu-broker for that session. Takes effect when an agent next opens."
+            value={values.attributeAgents}
+            disabled={settings.saving}
+            onValueChange={(attributeAgents) => {
+              void commit({ attributeAgents });
             }}
           />
         </SettingsCard>

@@ -1,9 +1,12 @@
 import type { PluginTheme } from "@getpaseo/plugin";
 import {
   openExternalUrl,
+  useAgent,
+  useAgents,
   useRpc,
   useWorkspace,
   useWorkspaces,
+  type AgentRef,
   type PluginPopoverProps,
   type PluginSidebarItemProps,
   type WorkspaceRef,
@@ -35,7 +38,14 @@ import {
   type Severity,
 } from "./format";
 import { deviceIcon, GPU_ICON } from "./icons";
-import { buildWorkspaceLink, matchesProcessWorkspace } from "./workspace-link";
+import {
+  buildAgentLink,
+  buildWorkspaceLink,
+  leaseForProcess,
+  matchesLeaseHolder,
+  matchesLeaseWorkspace,
+  matchesProcessWorkspace,
+} from "./workspace-link";
 
 // Matches host-monitor's footer geometry so both rows align cleanly.
 const ICON_SIZE = 14;
@@ -347,7 +357,16 @@ function StatusPill({ theme, status }: { theme: PluginTheme; status: GpuDevice["
   );
 }
 
-function LeaseSummary({ theme, lease }: { theme: PluginTheme; lease: GpuLease }) {
+function LeaseSummary({
+  theme,
+  lease,
+  onNavigate,
+}: {
+  theme: PluginTheme;
+  lease: GpuLease;
+  onNavigate: () => void;
+}) {
+  const target = useLeaseTarget(lease);
   const metaParts: string[] = [];
   if (lease.shared && lease.memGb !== null) {
     metaParts.push(`shared ${lease.memGb} GB`);
@@ -404,33 +423,153 @@ function LeaseSummary({ theme, lease }: { theme: PluginTheme; lease: GpuLease })
           {lease.purpose}
         </Text>
       ) : null}
+      {target ? <TargetLink theme={theme} target={target} onNavigate={onNavigate} /> : null}
     </View>
   );
 }
 
-function WorkspaceProcessRow({
+/** Where a lease's link goes: the agent that took it, in its workspace, when Paseo knows them. */
+interface LeaseTarget {
+  agent: AgentRef | null;
+  workspace: WorkspaceRef | null;
+}
+
+function byDirectoryDepth(a: { directory: string }, b: { directory: string }): number {
+  return b.directory.length - a.directory.length;
+}
+
+function useLeaseTarget(lease: GpuLease): LeaseTarget | null {
+  const agents = useAgents({
+    where: (agent) => lease.paseoAgentId !== null && agent.id === lease.paseoAgentId,
+  });
+  // The deepest directory is the most specific workspace holding the lease's cwd.
+  const attributed = useWorkspaces({
+    where: (ws) => matchesLeaseWorkspace(lease, ws),
+    orderBy: byDirectoryDepth,
+  });
+  const byHolder = useWorkspaces({ where: (ws) => matchesLeaseHolder(lease, ws) });
+  const agent = agents[0] ?? null;
+  const workspace = attributed[0] ?? (byHolder.length === 1 ? byHolder[0] : null);
+  return agent || workspace ? { agent, workspace } : null;
+}
+
+function TargetLink({
   theme,
-  proc,
+  target,
+  text,
+  tags = [],
+  onNavigate,
+}: {
+  theme: PluginTheme;
+  target: LeaseTarget;
+  /** Link text; defaults to the workspace or agent title. */
+  text?: string;
+  tags?: readonly string[];
+  onNavigate: () => void;
+}) {
+  return target.workspace ? (
+    <WorkspaceTargetLink
+      theme={theme}
+      workspaceRef={target.workspace}
+      agentRef={target.agent}
+      text={text}
+      tags={tags}
+      onNavigate={onNavigate}
+    />
+  ) : target.agent ? (
+    <AgentTargetLink
+      theme={theme}
+      agentRef={target.agent}
+      text={text}
+      tags={tags}
+      onNavigate={onNavigate}
+    />
+  ) : null;
+}
+
+function WorkspaceTargetLink({
+  theme,
   workspaceRef,
+  agentRef,
+  text,
   tags,
   onNavigate,
 }: {
   theme: PluginTheme;
-  proc: GpuProcess;
   workspaceRef: WorkspaceRef;
+  agentRef: AgentRef | null;
+  text?: string;
   tags: readonly string[];
   onNavigate: () => void;
 }) {
   const workspace = useWorkspace(workspaceRef);
-  const displayName = workspace?.title?.trim() || workspace?.name || proc.label;
+  if (!workspace) return null;
+  const title = workspace.title?.trim() || workspace.name;
+  return (
+    <LinkRow
+      theme={theme}
+      text={text ?? title}
+      accessibilityLabel={`Open workspace ${title}`}
+      url={
+        agentRef
+          ? buildAgentLink(agentRef.hostId, agentRef.id)
+          : buildWorkspaceLink(workspace.hostId, workspace.id)
+      }
+      tags={tags}
+      onNavigate={onNavigate}
+    />
+  );
+}
 
+function AgentTargetLink({
+  theme,
+  agentRef,
+  text,
+  tags,
+  onNavigate,
+}: {
+  theme: PluginTheme;
+  agentRef: AgentRef;
+  text?: string;
+  tags: readonly string[];
+  onNavigate: () => void;
+}) {
+  const agent = useAgent(agentRef);
+  const title = agent?.title?.trim() || "Paseo agent";
+  return (
+    <LinkRow
+      theme={theme}
+      text={text ?? title}
+      accessibilityLabel={`Open agent ${title}`}
+      url={buildAgentLink(agentRef.hostId, agentRef.id)}
+      tags={tags}
+      onNavigate={onNavigate}
+    />
+  );
+}
+
+function LinkRow({
+  theme,
+  text,
+  accessibilityLabel,
+  url,
+  tags,
+  onNavigate,
+}: {
+  theme: PluginTheme;
+  text: string;
+  accessibilityLabel: string;
+  url: string | null;
+  tags: readonly string[];
+  onNavigate: () => void;
+}) {
   return (
     <Pressable
       accessibilityRole="link"
-      accessibilityLabel={`Open workspace ${displayName}`}
+      accessibilityLabel={accessibilityLabel}
       onPress={() => {
-        if (!workspace) return;
-        void openExternalUrl(buildWorkspaceLink(workspace.hostId, workspace.id));
+        if (!url) return;
+        void openExternalUrl(url);
         onNavigate();
       }}
       style={({ hovered }: PressableStateCallbackType & { hovered?: boolean }) => ({
@@ -455,7 +594,7 @@ function WorkspaceProcessRow({
             fontSize: SMALL_FONT_SIZE - 1,
           }}
         >
-          {displayName}
+          {text}
         </Text>
         <Icon name="ArrowUpRight" size={10} color={theme.colors.accent} />
       </View>
@@ -475,36 +614,66 @@ function WorkspaceProcessRow({
   );
 }
 
-function ProcessRow({
+function WorkspaceProcessRow({
   theme,
   proc,
+  workspaceRef,
+  tags,
   onNavigate,
 }: {
   theme: PluginTheme;
   proc: GpuProcess;
+  workspaceRef: WorkspaceRef;
+  tags: readonly string[];
   onNavigate: () => void;
 }) {
-  const matchedWorkspaces = useWorkspaces({
-    where: (ws) => matchesProcessWorkspace(proc, ws),
-  });
+  const workspace = useWorkspace(workspaceRef);
+  const displayName = workspace?.title?.trim() || workspace?.name || proc.label;
 
-  const tags: string[] = [];
-  if (proc.memMb !== null) tags.push(formatMemMb(proc.memMb));
-  if (proc.elapsedS !== null) tags.push(formatDuration(proc.elapsedS));
-  if (proc.idleService) tags.push("idle");
+  return (
+    <LinkRow
+      theme={theme}
+      text={displayName}
+      accessibilityLabel={`Open workspace ${displayName}`}
+      url={workspace ? buildWorkspaceLink(workspace.hostId, workspace.id) : null}
+      tags={tags}
+      onNavigate={onNavigate}
+    />
+  );
+}
 
-  if (matchedWorkspaces.length > 0) {
-    return (
-      <WorkspaceProcessRow
-        theme={theme}
-        proc={proc}
-        workspaceRef={matchedWorkspaces[0]}
-        tags={tags}
-        onNavigate={onNavigate}
-      />
-    );
+/** A process with no cwd of its own (such as a Docker job) linked through the lease it runs under. */
+function LeaseProcessRow({
+  theme,
+  proc,
+  lease,
+  tags,
+  onNavigate,
+}: {
+  theme: PluginTheme;
+  proc: GpuProcess;
+  lease: GpuLease;
+  tags: readonly string[];
+  onNavigate: () => void;
+}) {
+  const target = useLeaseTarget(lease);
+  if (!target) {
+    return <PlainProcessRow theme={theme} proc={proc} tags={tags} />;
   }
+  return (
+    <TargetLink theme={theme} target={target} text={proc.label} tags={tags} onNavigate={onNavigate} />
+  );
+}
 
+function PlainProcessRow({
+  theme,
+  proc,
+  tags,
+}: {
+  theme: PluginTheme;
+  proc: GpuProcess;
+  tags: readonly string[];
+}) {
   return (
     <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 6 }}>
       <Text
@@ -532,6 +701,49 @@ function ProcessRow({
       ) : null}
     </View>
   );
+}
+
+function ProcessRow({
+  theme,
+  proc,
+  leases,
+  onNavigate,
+}: {
+  theme: PluginTheme;
+  proc: GpuProcess;
+  leases: readonly GpuLease[];
+  onNavigate: () => void;
+}) {
+  const matchedWorkspaces = useWorkspaces({
+    where: (ws) => matchesProcessWorkspace(proc, ws),
+    orderBy: byDirectoryDepth,
+  });
+
+  const tags: string[] = [];
+  if (proc.memMb !== null) tags.push(formatMemMb(proc.memMb));
+  if (proc.elapsedS !== null) tags.push(formatDuration(proc.elapsedS));
+  if (proc.idleService) tags.push("idle");
+
+  if (matchedWorkspaces.length > 0) {
+    return (
+      <WorkspaceProcessRow
+        theme={theme}
+        proc={proc}
+        workspaceRef={matchedWorkspaces[0]}
+        tags={tags}
+        onNavigate={onNavigate}
+      />
+    );
+  }
+
+  const lease = leaseForProcess(proc, leases);
+  if (lease) {
+    return (
+      <LeaseProcessRow theme={theme} proc={proc} lease={lease} tags={tags} onNavigate={onNavigate} />
+    );
+  }
+
+  return <PlainProcessRow theme={theme} proc={proc} tags={tags} />;
 }
 
 function DeviceCard({
@@ -679,7 +891,7 @@ function DeviceCard({
       {device.leases.length > 0 ? (
         <View style={{ gap: 4 }}>
           {device.leases.map((lease) => (
-            <LeaseSummary key={lease.id} theme={theme} lease={lease} />
+            <LeaseSummary key={lease.id} theme={theme} lease={lease} onNavigate={onNavigate} />
           ))}
         </View>
       ) : null}
@@ -691,6 +903,7 @@ function DeviceCard({
               key={`${proc.pid}-${proc.label}`}
               theme={theme}
               proc={proc}
+              leases={device.leases}
               onNavigate={onNavigate}
             />
           ))}

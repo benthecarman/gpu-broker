@@ -52,6 +52,9 @@ interface RawLease {
   overdue?: unknown;
   created_at?: unknown;
   granted_at?: unknown;
+  paseo_agent_id?: unknown;
+  paseo_workspace_id?: unknown;
+  cwd?: unknown;
 }
 
 interface RawIdleService {
@@ -306,6 +309,9 @@ function normalizeLease(raw: RawLease): GpuLease {
     overdue: asBool(raw.overdue),
     createdAt: asNullableNumber(raw.created_at),
     grantedAt: asNullableNumber(raw.granted_at),
+    paseoAgentId: asNullableString(raw.paseo_agent_id) || null,
+    paseoWorkspaceId: asNullableString(raw.paseo_workspace_id) || null,
+    cwd: asNullableString(raw.cwd) || null,
   };
 }
 
@@ -411,6 +417,9 @@ export function normalizeBrokerState(
 
 export interface BrokerPoller {
   read(): Promise<GpuBrokerState>;
+  /** The broker URL the last poll reached, or null when the broker is unreachable. */
+  reachableUrl(): string | null;
+  settings(): GpuBrokerSettings;
   updateSettings(next: GpuBrokerSettings): void;
   stop(): void;
 }
@@ -546,6 +555,12 @@ export function startBrokerPoller(
         initialPoll = null;
       }
       return latest;
+    },
+    reachableUrl() {
+      return latest.error === null && lastWorkingUrl ? lastWorkingUrl : null;
+    },
+    settings() {
+      return settings;
     },
     updateSettings(next: GpuBrokerSettings) {
       const urlChanged =

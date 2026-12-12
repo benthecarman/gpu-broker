@@ -144,7 +144,7 @@ The server speaks MCP `2026-07-28` alongside the older handshake versions (`2025
 
 The [`paseo-plugin/`](paseo-plugin/) directory contains a [Paseo](https://paseo.sh) plugin that shows live GPU utilization, VRAM bars, and lease status in Paseo's sidebar footer. Clicking the row opens a detail popover with compute sparklines, active leases, running processes (clicking a Paseo job jumps straight to its workspace), and a link to the web dashboard.
 
-The plugin also gives each Paseo agent its own `gpu-broker` MCP server, which tells the broker which agent and workspace took a lease. The popover then links each lease, and the jobs running under it (including Docker containers, which have no working directory), to that agent. This server replaces an MCP server named `gpu-broker` in the agent's own Claude Code or Codex config for that session, so the tools aren't listed twice. Turn it off under Settings -> GPU Broker -> Link leases to agents.
+The plugin also gives each Claude Code or Codex agent in Paseo its own `gpu-broker` MCP server, which tells the broker which agent and workspace took a lease. The popover then links each lease, and the jobs running under it (including Docker containers, which have no working directory), to that agent. This server replaces an MCP server named `gpu-broker` in the agent's own Claude Code or Codex config for that session, so the tools aren't listed twice. Other providers (Antigravity, for one) would keep both servers and list every tool twice, so they keep their own config and their leases go unattributed. Turn it off under Settings -> GPU Broker -> Link leases to agents.
 
 To install it:
 

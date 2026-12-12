@@ -1,5 +1,6 @@
 import { findSvgIconProblem } from "@getpaseo/plugin";
-import { describe, expect, it, vi } from "vitest";
+import type { PluginServerContext, PluginSessionOpenRequest } from "@getpaseo/plugin/server";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   deviceMemPercent,
   formatClockTime,
@@ -10,7 +11,17 @@ import {
   shortDeviceLabel,
 } from "../client/format";
 import { deviceIcon, GPU_ICON, SPARK_ICON } from "../client/icons";
-import { buildWorkspaceLink, matchesProcessWorkspace } from "../client/workspace-link";
+import {
+  buildAgentLink,
+  buildWorkspaceLink,
+  isAttributed,
+  leaseForProcess,
+  matchesLeaseHolder,
+  matchesLeaseWorkspace,
+  matchesProcessWorkspace,
+} from "../client/workspace-link";
+import contribute from "../index.server";
+import { encodeHeaderValue, withAttributedBroker } from "../server/agent-mcp";
 import {
   LOCAL_DEFAULT_URL,
   normalizeBrokerState,
@@ -18,7 +29,13 @@ import {
   resolveBrokerUrls,
   startBrokerPoller,
 } from "../server/poller";
-import { DEFAULT_GPU_BROKER_SETTINGS, gpuBrokerStateRpc, type GpuSample } from "../shared/schema";
+import {
+  DEFAULT_GPU_BROKER_SETTINGS,
+  gpuBrokerStateRpc,
+  type GpuBrokerSettings,
+  type GpuLease,
+  type GpuSample,
+} from "../shared/schema";
 
 describe("icons", () => {
   it("passes Paseo SVG icon validation and picks the right icon per device", () => {
@@ -58,6 +75,241 @@ describe("workspace links", () => {
       matchesProcessWorkspace({ cwd: "/home/alice/other", label: "docker:local-model" }, ws),
     ).toBe(false);
     expect(buildWorkspaceLink("srv-1", "ws-42")).toBe("paseo://h/srv-1/workspace/ws-42");
+  });
+});
+
+function lease(overrides: Partial<GpuLease> = {}): GpuLease {
+  return {
+    id: "L-92aa11b8",
+    holder: "qwen4-expert-study-p2",
+    purpose: "vLLM expert study",
+    state: "active",
+    device: "rtxpro6000",
+    deviceSelector: "rtxpro6000",
+    shared: false,
+    memGb: null,
+    minMemGb: 0,
+    eta: null,
+    expiresAt: null,
+    expiresInS: null,
+    overdue: false,
+    createdAt: null,
+    grantedAt: null,
+    paseoAgentId: null,
+    paseoWorkspaceId: null,
+    cwd: null,
+    ...overrides,
+  };
+}
+
+describe("lease links", () => {
+  const ws = {
+    id: "wks_de170c28b00c0018",
+    directory: "/home/alice/.paseo/worktrees/26youn20/married-squirrel",
+    name: "married-squirrel",
+    title: "Qwen4 expert study",
+  };
+
+  it("links an attributed lease to its workspace by id, or else by cwd", () => {
+    expect(matchesLeaseWorkspace(lease({ paseoWorkspaceId: ws.id }), ws)).toBe(true);
+    expect(matchesLeaseWorkspace(lease({ paseoWorkspaceId: "wks_other", cwd: ws.directory }), ws)).toBe(
+      false,
+    );
+    expect(matchesLeaseWorkspace(lease({ cwd: `${ws.directory}/experiments` }), ws)).toBe(true);
+    expect(matchesLeaseWorkspace(lease({ cwd: `${ws.directory}-2` }), ws)).toBe(false);
+    expect(matchesLeaseWorkspace(lease(), ws)).toBe(false);
+    expect(buildAgentLink("srv 1", "agent/42")).toBe("paseo://h/srv%201/agent/agent%2F42");
+  });
+
+  it("falls back to the holder name only for leases with no attribution", () => {
+    expect(isAttributed(lease())).toBe(false);
+    expect(matchesLeaseHolder(lease({ holder: "Married-Squirrel " }), ws)).toBe(true);
+    expect(matchesLeaseHolder(lease({ holder: "qwen4 expert study" }), ws)).toBe(true);
+    expect(matchesLeaseHolder(lease({ holder: "qwen4-expert-study-p2" }), ws)).toBe(false);
+    expect(matchesLeaseHolder(lease({ holder: "married-squirrel", paseoAgentId: "a-1" }), ws)).toBe(
+      false,
+    );
+  });
+
+  it("puts a Docker job with no cwd under the device's only lease", () => {
+    const docker = { cwd: null, idleService: false, beforeLease: false };
+    const only = lease({ paseoAgentId: "agent-1" });
+    expect(leaseForProcess(docker, [only])).toBe(only);
+    expect(leaseForProcess({ ...docker, idleService: true }, [only])).toBeNull();
+    expect(leaseForProcess({ ...docker, beforeLease: true }, [only])).toBeNull();
+    expect(leaseForProcess(docker, [])).toBeNull();
+
+    // Shared leases: only a cwd can tell whose a process is.
+    const a = lease({ id: "L-a", shared: true, cwd: "/work/a" });
+    const b = lease({ id: "L-b", shared: true, cwd: "/work/b" });
+    expect(leaseForProcess(docker, [a, b])).toBeNull();
+    expect(leaseForProcess({ ...docker, cwd: "/work/b/run" }, [a, b])).toBe(b);
+    expect(leaseForProcess({ ...docker, cwd: "/elsewhere" }, [a, b])).toBeNull();
+  });
+});
+
+describe("agent MCP attribution", () => {
+  const request = {
+    agentId: "099c97e0-bbbd-48e2-9dbc-0f841eac19b3",
+    workspaceId: "wks_de170c28b00c0018",
+    cwd: "/home/alice/projets/été",
+    provider: "claude",
+    mcpServers: {},
+  };
+
+  it("adds an attributed gpu-broker server, encoding paths that aren't ASCII", () => {
+    const servers = withAttributedBroker(request, "http://127.0.0.1:7878/");
+    expect(servers?.["gpu-broker"]).toEqual({
+      type: "http",
+      url: "http://127.0.0.1:7878/mcp",
+      headers: {
+        "X-Paseo-Agent-Id": request.agentId,
+        "X-Paseo-Workspace-Id": request.workspaceId,
+        "X-Paseo-Cwd": encodeHeaderValue(request.cwd),
+      },
+    });
+    const encoded = encodeHeaderValue(request.cwd);
+    expect(encoded).toMatch(/^=\?base64\?.+\?=$/);
+    expect(Buffer.from(encoded.slice(9, -2), "base64").toString("utf8")).toBe(request.cwd);
+    expect(encodeHeaderValue("/plain/path")).toBe("/plain/path");
+  });
+
+  it("adds a server only for providers that replace their own by name", () => {
+    expect(withAttributedBroker({ ...request, provider: "codex" }, "http://h")).not.toBeNull();
+    for (const provider of ["antigravity", "grok", "maple", "opencode"]) {
+      expect(withAttributedBroker({ ...request, provider }, "http://h")).toBeNull();
+    }
+    // Headers on a server Paseo already passes are fine for any provider.
+    const existing = { "gpu-broker": { type: "http" as const, url: "https://gpu.example/mcp" } };
+    expect(
+      withAttributedBroker({ ...request, provider: "antigravity", mcpServers: existing }, "http://h"),
+    ).not.toBeNull();
+  });
+
+  it("keeps a gpu-broker server Paseo already gives the session", () => {
+    const http = withAttributedBroker(
+      {
+        ...request,
+        workspaceId: null,
+        mcpServers: {
+          "gpu-broker": { type: "http", url: "https://gpu.example/mcp", headers: { A: "1" } },
+        },
+      },
+      "http://127.0.0.1:7878",
+    );
+    expect(http?.["gpu-broker"]).toEqual({
+      type: "http",
+      url: "https://gpu.example/mcp",
+      headers: { A: "1", "X-Paseo-Agent-Id": request.agentId, "X-Paseo-Cwd": expect.any(String) },
+    });
+    expect(
+      withAttributedBroker(
+        { ...request, mcpServers: { "gpu-broker": { type: "stdio", command: "gpu-broker", args: ["mcp"] } } },
+        "http://127.0.0.1:7878",
+      ),
+    ).toBeNull();
+  });
+});
+
+describe("agent.open.before hook", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  type OpenHook = (
+    input: { request: PluginSessionOpenRequest },
+    context: unknown,
+  ) => Promise<{ mcpServers?: PluginSessionOpenRequest["mcpServers"] } | void>;
+
+  function load(settings: Partial<GpuBrokerSettings> = {}, reachable = true) {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        reachable
+          ? new Response(JSON.stringify({ now: 1, devices: [], queue: [] }), { status: 200 })
+          : new Response("down", { status: 503 }),
+      ),
+    );
+    const hooks: Record<string, OpenHook> = {};
+    const values = { ...DEFAULT_GPU_BROKER_SETTINGS, ...settings };
+    const ctx = {
+      registerSettings: () => ({
+        read: async () => ({ status: "ready", values }),
+        subscribe: () => () => {},
+      }),
+      handle: () => {},
+      addHook: (name: string, handler: OpenHook) => {
+        hooks[name] = handler;
+        return () => {};
+      },
+    } as unknown as PluginServerContext;
+    const cleanup = contribute(ctx);
+    return { hook: hooks["agent.open.before"], cleanup: cleanup as () => void };
+  }
+
+  function openRequest(overrides: Partial<PluginSessionOpenRequest> = {}): PluginSessionOpenRequest {
+    return {
+      agentId: "agent-1",
+      workspaceId: "wks_1",
+      provider: "claude",
+      cwd: "/work/tree",
+      reason: "create",
+      purpose: "interactive",
+      title: null,
+      background: false,
+      labels: {},
+      metadata: {},
+      capabilities: { tools: true, disabledTools: [], appendSystemPrompt: true, mcpServers: true },
+      tools: [],
+      env: {},
+      mcpServers: { paseo: { type: "http", url: "http://127.0.0.1:6767/mcp" } },
+      ...overrides,
+    };
+  }
+
+  it("gives an opening agent an attributed gpu-broker server", async () => {
+    const { hook, cleanup } = load();
+    try {
+      const result = await hook({ request: openRequest() }, {});
+      expect(result?.mcpServers?.paseo).toBeDefined();
+      const broker = result?.mcpServers?.["gpu-broker"];
+      expect(broker?.type).toBe("http");
+      expect(broker && "url" in broker ? broker.url : "").toMatch(/\/mcp$/);
+      expect(broker && "headers" in broker ? broker.headers : {}).toMatchObject({
+        "X-Paseo-Agent-Id": "agent-1",
+        "X-Paseo-Workspace-Id": "wks_1",
+        "X-Paseo-Cwd": "/work/tree",
+      });
+    } finally {
+      cleanup();
+    }
+  });
+
+  it("leaves sessions alone when it can't or shouldn't attribute", async () => {
+    const on = load();
+    try {
+      const noMcp = openRequest({
+        capabilities: { tools: true, disabledTools: [], appendSystemPrompt: true, mcpServers: false },
+      });
+      expect(await on.hook({ request: noMcp }, {})).toBeUndefined();
+      expect(await on.hook({ request: openRequest({ purpose: "history" }) }, {})).toBeUndefined();
+      expect(await on.hook({ request: openRequest({ provider: "antigravity" }) }, {})).toBeUndefined();
+    } finally {
+      on.cleanup();
+    }
+    const off = load({ attributeAgents: false });
+    try {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(await off.hook({ request: openRequest() }, {})).toBeUndefined();
+    } finally {
+      off.cleanup();
+    }
+    const down = load({}, false);
+    try {
+      expect(await down.hook({ request: openRequest() }, {})).toBeUndefined();
+    } finally {
+      down.cleanup();
+    }
   });
 });
 
@@ -190,6 +442,9 @@ describe("state normalization and poller", () => {
             overdue: false,
             created_at: 1797009754,
             granted_at: 1797009754,
+            paseo_agent_id: "agent-1",
+            paseo_workspace_id: "wks_1",
+            cwd: "",
           },
         ],
         processes: [
@@ -247,6 +502,17 @@ describe("state normalization and poller", () => {
     expect(first.devices).toHaveLength(2);
     expect(first.devices[0].history).toHaveLength(1);
     expect(first.devices[0].history[0].utilPct).toBe(80);
+    const [held] = first.devices[0].leases;
+    expect([held.paseoAgentId, held.paseoWorkspaceId, held.cwd]).toEqual(["agent-1", "wks_1", null]);
+    // A broker that predates attribution sends none.
+    const old = normalizeBrokerState(
+      {
+        ...samplePayload,
+        devices: [{ ...samplePayload.devices[0], leases: [{ id: "L-1", holder: "h" }] }],
+      },
+      new Map(),
+    );
+    expect(old.devices[0].leases[0].paseoAgentId).toBeNull();
 
     const second = normalizeBrokerState(
       {

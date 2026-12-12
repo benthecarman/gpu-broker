@@ -10,6 +10,11 @@ export const gpuBrokerSettingsSchema = z.object({
   footerMetric: footerMetricSchema.default("util"),
   deviceScope: deviceScopeSchema.default("all"),
   pollIntervalSec: z.number().int().min(2).max(60).default(3),
+  /**
+   * Give each Paseo agent its own gpu-broker MCP server that tells the broker which agent and
+   * workspace is asking, so the popover can link leases back to them.
+   */
+  attributeAgents: z.boolean().default(true),
 });
 
 export type GpuBrokerSettings = z.infer<typeof gpuBrokerSettingsSchema>;
@@ -20,6 +25,7 @@ export const DEFAULT_GPU_BROKER_SETTINGS: GpuBrokerSettings = {
   footerMetric: "util",
   deviceScope: "all",
   pollIntervalSec: 3,
+  attributeAgents: true,
 };
 
 export const gpuBrokerSettings = defineSettings({
@@ -71,6 +77,10 @@ export const gpuLeaseSchema = z.object({
   overdue: z.boolean(),
   createdAt: z.number().nullable(),
   grantedAt: z.number().nullable(),
+  /** Set when a Paseo agent took the lease through the plugin's MCP server (or Paseo's env). */
+  paseoAgentId: z.string().nullable(),
+  paseoWorkspaceId: z.string().nullable(),
+  cwd: z.string().nullable(),
 });
 
 export const gpuIdleServiceSchema = z.object({
