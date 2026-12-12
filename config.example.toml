@@ -78,6 +78,10 @@ host = "gpu-server"
 uuid = "GPU-00000000-0000-0000-0000-000000000002"
 memory_gb = 96
 tags = ["local", "x86_64"]
+# Temperatures UIs color as warm and as close to throttling (default 80 and
+# 90). Check a card's limits with `nvidia-smi -q -d TEMPERATURE`.
+temp_warn_c = 82
+temp_critical_c = 90
 
 [devices.idle_service]
 unit = "comfyui.service"

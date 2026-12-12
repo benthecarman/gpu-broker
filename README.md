@@ -253,6 +253,8 @@ A host's `ignore_processes` setting lists glob patterns to omit from process lis
 
 For unified-memory devices such as NVIDIA DGX Spark (GB10), where `nvidia-smi` reports memory as `[N/A]`, the broker reports system memory (`MemTotal - MemAvailable`) instead.
 
+A device's `temp_warn_c` and `temp_critical_c` (80 and 90 by default) are the temperatures at which the Paseo plugin colors its reading yellow and red. `/api/state` reports them with each device. Set them from the card's own limits, which `nvidia-smi -q -d TEMPERATURE` shows as headroom ("GPU T.Limit Temp") below its max operating temperature.
+
 ### Idle services
 
 A device can configure an `idle_service`: a systemd unit (such as a local LLM server or ComfyUI) that the broker keeps running whenever the device has no active leases and no other GPU processes:

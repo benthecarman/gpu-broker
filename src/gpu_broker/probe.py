@@ -16,7 +16,7 @@ import threading
 import time
 from dataclasses import dataclass, field
 
-from .config import Config, HostConfig
+from .config import DEFAULT_TEMP_CRITICAL_C, DEFAULT_TEMP_WARN_C, Config, HostConfig
 from .store import DeviceInfo
 
 log = logging.getLogger(__name__)
@@ -330,7 +330,8 @@ class Monitor:
                     )
                     if gpu:
                         claimed.add(gpu.uuid)
-                    out.append(self._device(d.id, d.name, d.memory_gb, d.tags, d.uuid, host, st, gpu, procs, online, d.idle_service))
+                    out.append(self._device(d.id, d.name, d.memory_gb, d.tags, d.uuid, host, st, gpu, procs, online,
+                                            d.idle_service, (d.temp_warn_c, d.temp_critical_c)))
                 extra = [g for g in gpus if g.uuid not in claimed]
                 for g in extra:
                     dev_id = host.name if len(gpus) == 1 and not configured else f"{host.name}-gpu{g.index}"
@@ -339,7 +340,8 @@ class Monitor:
             d["order"] = i
         return out
 
-    def _device(self, dev_id, name, memory_gb, tags, uuid, host, st, gpu: Gpu | None, procs, online, idle_service) -> dict:
+    def _device(self, dev_id, name, memory_gb, tags, uuid, host, st, gpu: Gpu | None, procs, online, idle_service,
+                temps=(DEFAULT_TEMP_WARN_C, DEFAULT_TEMP_CRITICAL_C)) -> dict:
         res = st.result
         mem_total = gpu.mem_total_mb if gpu else None
         mem_used = gpu.mem_used_mb if gpu else None
@@ -376,6 +378,8 @@ class Monitor:
             "mem_total_mb": mem_total,
             "unified_memory": unified,
             "temp_c": gpu.temp_c if gpu else None,
+            "temp_warn_c": temps[0],
+            "temp_critical_c": temps[1],
             "power_w": gpu.power_w if gpu else None,
             "processes": [
                 {

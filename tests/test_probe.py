@@ -127,7 +127,8 @@ CFG = parse(
     {
         "hosts": [{"name": "local"}, {"name": "spark", "ssh": "alice@spark"}],
         "devices": [
-            {"id": "big", "host": "local", "uuid": "GPU-aaa", "memory_gb": 32},
+            {"id": "big", "host": "local", "uuid": "GPU-aaa", "memory_gb": 32,
+             "temp_warn_c": 83, "temp_critical_c": 92},
             {"id": "spark1", "host": "spark", "uuid": "GPU-ccc", "memory_gb": 120, "tags": ["spark"]},
         ],
     }
@@ -160,6 +161,10 @@ def test_monitor_merges_config_and_live_data():
     assert spark["unified_memory"] is True
     assert spark["mem_used_mb"] == pytest.approx((127533484 - 20481024) / 1024)
     assert "spark" in spark["tags"] and "spark" in spark["tags"]
+    # Temperature thresholds come from the config, or the defaults.
+    assert (big["temp_warn_c"], big["temp_critical_c"]) == (83, 92)
+    assert (spark["temp_warn_c"], spark["temp_critical_c"]) == (80, 90)
+    assert (extra["temp_warn_c"], extra["temp_critical_c"]) == (80, 90)
     infos = {i.id: i for i in m.device_infos()}
     assert infos["spark1"].matches("spark", 64)
 
@@ -200,6 +205,13 @@ def test_monitor_goes_offline_when_data_is_stale():
 def test_config_rejects_device_on_unknown_host():
     with pytest.raises(ValueError):
         parse({"hosts": [{"name": "a"}], "devices": [{"id": "x", "host": "b", "index": 0}]})
+
+
+@pytest.mark.parametrize("temps", [{"temp_warn_c": 90, "temp_critical_c": 85}, {"temp_warn_c": 0},
+                                   {"temp_critical_c": 70}])
+def test_config_rejects_bad_temperature_thresholds(temps):
+    with pytest.raises(ValueError, match="temp_warn_c"):
+        parse({"hosts": [{"name": "a"}], "devices": [{"id": "x", "host": "a", "index": 0, **temps}]})
 
 
 def test_describe_state_without_used_memory():

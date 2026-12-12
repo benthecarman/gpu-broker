@@ -10,6 +10,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 DEFAULT_PORT = 7878
+# An RTX PRO 6000 Max-Q reaches its max operating temperature around 93°C
+# and slows down around 95°C, so 90°C is close to throttling.
+DEFAULT_TEMP_WARN_C = 80.0
+DEFAULT_TEMP_CRITICAL_C = 90.0
 _UNIT_NAME_RE = re.compile(r"^[A-Za-z0-9@._:-]+$")
 
 
@@ -70,6 +74,9 @@ class DeviceConfig:
     memory_gb: float | None = None
     tags: list[str] = field(default_factory=list)
     idle_service: IdleServiceConfig | None = None
+    # Temperatures that UIs flag as running warm and as close to throttling.
+    temp_warn_c: float = DEFAULT_TEMP_WARN_C
+    temp_critical_c: float = DEFAULT_TEMP_CRITICAL_C
 
 
 @dataclass
@@ -143,7 +150,11 @@ def parse(raw: dict) -> Config:
             memory_gb=d.get("memory_gb"),
             tags=list(d.get("tags", [])),
             idle_service=_parse_idle_service(d.get("idle_service"), d["id"]),
+            temp_warn_c=float(d.get("temp_warn_c", DEFAULT_TEMP_WARN_C)),
+            temp_critical_c=float(d.get("temp_critical_c", DEFAULT_TEMP_CRITICAL_C)),
         )
+        if not 0 < dev.temp_warn_c < dev.temp_critical_c:
+            raise ValueError(f"device {dev.id!r} needs 0 < temp_warn_c < temp_critical_c")
         if hosts and dev.host not in host_names:
             raise ValueError(f"device {dev.id!r} names unknown host {dev.host!r}")
         if dev.uuid is None and dev.index is None:
