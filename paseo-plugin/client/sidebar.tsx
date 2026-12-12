@@ -956,7 +956,11 @@ function fleetSubtitle(data: GpuBrokerState): string {
 
 function GpuPopover({ theme, layout, close }: PluginPopoverProps) {
   const { data } = useGpuBrokerState();
+  // The host bounds the popover to the room it has (at most 440 px tall) without scrolling it, so
+  // the root shrinks to fit and the device list scrolls inside it.
   const rootStyle: ViewStyle = {
+    flexShrink: 1,
+    minHeight: 0,
     gap: 10,
     padding: layout.compact ? 16 : 12,
     minWidth: layout.compact ? undefined : 300,
@@ -1030,7 +1034,7 @@ function GpuPopover({ theme, layout, close }: PluginPopoverProps) {
       ) : null}
 
       <ScrollView
-        style={layout.compact ? undefined : { maxHeight: 460 }}
+        style={{ flexGrow: 0, flexShrink: 1, minHeight: 0 }}
         contentContainerStyle={{ gap: 8 }}
       >
         {data.devices.map((device) => (
