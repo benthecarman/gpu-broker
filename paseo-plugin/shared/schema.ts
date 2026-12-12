@@ -35,6 +35,10 @@ export const gpuBrokerSettings = defineSettings({
   schema: gpuBrokerSettingsSchema,
 });
 
+/** The broker's defaults, for a broker that doesn't report a device's thresholds. */
+export const DEFAULT_TEMP_WARN_C = 80;
+export const DEFAULT_TEMP_CRITICAL_C = 90;
+
 export const deviceStatusSchema = z.enum([
   "free",
   "leased",
@@ -104,6 +108,9 @@ export const gpuDeviceSchema = z.object({
   memTotalMb: z.number().nullable(),
   unifiedMemory: z.boolean(),
   tempC: z.number().nullable(),
+  /** Temperatures colored as warm and as close to throttling, from the broker's device config. */
+  tempWarnC: z.number(),
+  tempCriticalC: z.number(),
   powerW: z.number().nullable(),
   status: deviceStatusSchema,
   unleased: z.boolean(),

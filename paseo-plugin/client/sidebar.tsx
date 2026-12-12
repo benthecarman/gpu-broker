@@ -33,6 +33,7 @@ import {
   percentSeverity,
   severityColor,
   shortDeviceLabel,
+  tempSeverity,
   statusColor,
   statusLabel,
   type Severity,
@@ -722,11 +723,17 @@ function DeviceCard({
   const memPct = deviceMemPercent(device);
   const showHost = device.host && device.host.toLowerCase() !== localHost.toLowerCase();
 
-  const specParts: string[] = [];
-  if (showHost) specParts.push(device.host);
-  if (device.tempC !== null) specParts.push(`${Math.round(device.tempC)}°C`);
-  if (device.powerW !== null) specParts.push(`${Math.round(device.powerW)}W`);
-  if (device.unifiedMemory) specParts.push("unified");
+  // The temperature is colored by how close the GPU is to throttling; the rest stays muted.
+  const specParts: { text: string; color?: string }[] = [];
+  if (showHost) specParts.push({ text: device.host });
+  if (device.tempC !== null) {
+    specParts.push({
+      text: `${Math.round(device.tempC)}°C`,
+      color: severityColor(theme, tempSeverity(device.tempC, device)),
+    });
+  }
+  if (device.powerW !== null) specParts.push({ text: `${Math.round(device.powerW)}W` });
+  if (device.unifiedMemory) specParts.push({ text: "unified" });
 
   const memLabel = device.unifiedMemory ? "RAM" : "VRAM";
   const memText =
@@ -770,7 +777,12 @@ function DeviceCard({
                 fontVariant: ["tabular-nums"],
               }}
             >
-              {specParts.join(" · ")}
+              {specParts.map((part, i) => (
+                <Text key={part.text} style={part.color ? { color: part.color } : undefined}>
+                  {i > 0 ? " · " : ""}
+                  {part.text}
+                </Text>
+              ))}
             </Text>
           ) : null}
         </View>

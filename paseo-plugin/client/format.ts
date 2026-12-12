@@ -1,5 +1,10 @@
 import type { PluginTheme } from "@getpaseo/plugin";
-import type { DeviceStatus, GpuDevice } from "../shared/schema";
+import {
+  DEFAULT_TEMP_CRITICAL_C,
+  DEFAULT_TEMP_WARN_C,
+  type DeviceStatus,
+  type GpuDevice,
+} from "../shared/schema";
 
 export type Severity = "normal" | "warning" | "critical";
 
@@ -73,6 +78,19 @@ export function severityColor(theme: PluginTheme, severity: Severity): string {
   if (severity === "critical") return theme.colors.statusDanger;
   if (severity === "warning") return theme.colors.statusWarning;
   return theme.colors.foregroundMuted;
+}
+
+/** How hot a GPU is running, against its configured thresholds. */
+export function tempSeverity(
+  tempC: number,
+  thresholds: { tempWarnC: number; tempCriticalC: number } = {
+    tempWarnC: DEFAULT_TEMP_WARN_C,
+    tempCriticalC: DEFAULT_TEMP_CRITICAL_C,
+  },
+): Severity {
+  if (tempC >= thresholds.tempCriticalC) return "critical";
+  if (tempC >= thresholds.tempWarnC) return "warning";
+  return "normal";
 }
 
 export function loadColor(theme: PluginTheme, percent: number): string {

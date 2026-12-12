@@ -3,6 +3,8 @@ import os from "node:os";
 import path from "node:path";
 import {
   DEFAULT_GPU_BROKER_SETTINGS,
+  DEFAULT_TEMP_CRITICAL_C,
+  DEFAULT_TEMP_WARN_C,
   type DeviceStatus,
   type GpuBrokerSettings,
   type GpuBrokerState,
@@ -78,6 +80,8 @@ interface RawDevice {
   mem_total_mb?: unknown;
   unified_memory?: unknown;
   temp_c?: unknown;
+  temp_warn_c?: unknown;
+  temp_critical_c?: unknown;
   power_w?: unknown;
   status?: unknown;
   unleased?: unknown;
@@ -396,6 +400,9 @@ export function normalizeBrokerState(
       memTotalMb,
       unifiedMemory: asBool(d.unified_memory),
       tempC: asNullableNumber(d.temp_c),
+      // A broker that predates per-device thresholds sends none.
+      tempWarnC: asNumber(d.temp_warn_c, DEFAULT_TEMP_WARN_C),
+      tempCriticalC: asNumber(d.temp_critical_c, DEFAULT_TEMP_CRITICAL_C),
       powerW: asNullableNumber(d.power_w),
       status: asStatus(d.status, online),
       unleased: asBool(d.unleased),

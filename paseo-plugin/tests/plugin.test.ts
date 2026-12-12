@@ -9,6 +9,7 @@ import {
   formatMemMb,
   formatPercent,
   shortDeviceLabel,
+  tempSeverity,
 } from "../client/format";
 import { deviceIcon, GPU_ICON, SPARK_ICON } from "../client/icons";
 import {
@@ -337,6 +338,22 @@ describe("formatting", () => {
     expect(deviceMemPercent({ memUsedMb: 76670, memTotalMb: 97887 })).toBeCloseTo(78.32, 1);
     expect(formatClockTime(new Date(2026, 0, 1, 15, 5, 0).getTime() / 1000)).toBe("3:05 PM");
     expect(formatClockTime(new Date(2026, 0, 1, 0, 12, 0).getTime() / 1000)).toBe("12:12 AM");
+    expect([43, 79, 80, 85, 89.9, 90, 95].map((t) => tempSeverity(t))).toEqual([
+      "normal",
+      "normal",
+      "warning",
+      "warning",
+      "warning",
+      "critical",
+      "critical",
+    ]);
+    const pro6000 = { tempWarnC: 83, tempCriticalC: 92 };
+    expect([82, 83, 91, 92].map((t) => tempSeverity(t, pro6000))).toEqual([
+      "normal",
+      "warning",
+      "warning",
+      "critical",
+    ]);
   });
 });
 
@@ -416,6 +433,8 @@ describe("state normalization and poller", () => {
         mem_total_mb: 97887,
         unified_memory: false,
         temp_c: 82,
+        temp_warn_c: 83,
+        temp_critical_c: 92,
         power_w: 200.15,
         status: "leased",
         unleased: false,
@@ -501,6 +520,8 @@ describe("state normalization and poller", () => {
     expect(first.devices).toHaveLength(2);
     expect(first.devices[0].history).toHaveLength(1);
     expect(first.devices[0].history[0].utilPct).toBe(80);
+    expect([first.devices[0].tempWarnC, first.devices[0].tempCriticalC]).toEqual([83, 92]);
+    expect([first.devices[1].tempWarnC, first.devices[1].tempCriticalC]).toEqual([80, 90]);
     const [held] = first.devices[0].leases;
     expect([held.paseoAgentId, held.paseoWorkspaceId, held.cwd]).toEqual(["agent-1", "wks_1", null]);
     // A broker that predates attribution sends none.
