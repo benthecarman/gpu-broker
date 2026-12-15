@@ -24,6 +24,7 @@ import {
 } from "../shared/schema";
 import {
   deviceMemPercent,
+  deviceMemSplit,
   formatClockTime,
   formatCompactPercent,
   formatDuration,
@@ -55,6 +56,8 @@ const SMALL_FONT_SIZE = 11;
 const METER_HEIGHT = 5;
 const MICRO_BAR_HEIGHT = 2;
 const MIN_FILL_WIDTH = 2;
+// How strongly the idle service's reclaimable memory shows next to real use.
+const IDLE_FILL_OPACITY = 0.35;
 
 export function useGpuBrokerState() {
   const getState = useRpc(gpuBrokerStateRpc);
@@ -68,6 +71,7 @@ export function useGpuBrokerState() {
 function Meter({
   theme,
   percent,
+  idlePercent = 0,
   severity,
   color,
   height,
@@ -75,17 +79,21 @@ function Meter({
 }: {
   theme: PluginTheme;
   percent: number;
+  /** Reclaimable idle-service memory, drawn faded after the main fill. */
+  idlePercent?: number;
   severity?: Severity;
   color?: string;
   height: number;
   style?: ViewStyle;
 }) {
   const clamped = Math.min(Math.max(percent, 0), 100);
+  const idle = Math.min(Math.max(idlePercent, 0), 100 - clamped);
   const fill = color ?? severityColor(theme, severity ?? percentSeverity(clamped));
   return (
     <View
       style={[
         {
+          flexDirection: "row",
           height,
           borderRadius: height / 2,
           borderWidth: 1,
@@ -104,7 +112,23 @@ function Meter({
           backgroundColor: fill,
         }}
       />
+      <IdleFill theme={theme} percent={idle} />
     </View>
+  );
+}
+
+/** The idle service's share of a memory bar: faded, since a lease frees it. */
+function IdleFill({ theme, percent }: { theme: PluginTheme; percent: number }) {
+  if (percent <= 0.2) return null;
+  return (
+    <View
+      style={{
+        height: "100%",
+        width: `${percent}%`,
+        backgroundColor: theme.colors.statusSuccess,
+        opacity: IDLE_FILL_OPACITY,
+      }}
+    />
   );
 }
 
@@ -156,7 +180,7 @@ function describeState(data: GpuBrokerState): string {
     const label = shortDeviceLabel(d);
     if (!d.online) return `${label} offline`;
     const util = d.utilPct !== null ? formatCompactPercent(d.utilPct) : "n/a";
-    const mem = formatCompactPercent(deviceMemPercent(d));
+    const mem = formatCompactPercent(deviceMemSplit(d).activePct);
     return `${label} ${statusLabel(d.status).toLowerCase()} ${util} compute ${mem} memory`;
   });
   if (data.queue.length > 0) {
@@ -191,9 +215,11 @@ function FooterGpuChip({
   const icon = deviceIcon(device);
   const iconColor = footerIconColor(theme, device);
   const utilPct = device.utilPct ?? 0;
-  const memPct = deviceMemPercent(device);
-  const primaryPct = metric === "memory" ? memPct : utilPct;
-  const secondaryPct = metric === "memory" ? utilPct : memPct;
+  // The footer counts only memory the idle service won't give back; its share is drawn faded.
+  const mem = deviceMemSplit(device);
+  const primaryPct = metric === "memory" ? mem.activePct : utilPct;
+  const secondaryPct = metric === "memory" ? utilPct : mem.activePct;
+  const secondaryIdlePct = device.online && metric !== "memory" ? mem.idlePct : 0;
 
   const primarySeverity = percentSeverity(primaryPct);
   const valueColor = !device.online
@@ -236,6 +262,7 @@ function FooterGpuChip({
       </View>
       <View
         style={{
+          flexDirection: "row",
           height: MICRO_BAR_HEIGHT,
           borderRadius: 1,
           backgroundColor: theme.colors.surface2,
@@ -251,6 +278,7 @@ function FooterGpuChip({
             opacity: secondarySeverity === "normal" ? 0.75 : 1,
           }}
         />
+        <IdleFill theme={theme} percent={secondaryIdlePct} />
       </View>
     </View>
   );
@@ -721,6 +749,7 @@ function DeviceCard({
 }) {
   const utilPct = device.utilPct ?? 0;
   const memPct = deviceMemPercent(device);
+  const mem = deviceMemSplit(device);
   const showHost = device.host && device.host.toLowerCase() !== localHost.toLowerCase();
 
   // The temperature is colored by how close the GPU is to throttling; the rest stays muted.
@@ -837,7 +866,8 @@ function DeviceCard({
               </Text>
               <Text
                 style={{
-                  color: memPct >= 70 ? loadColor(theme, memPct) : theme.colors.foreground,
+                  color:
+                    mem.activePct >= 70 ? loadColor(theme, mem.activePct) : theme.colors.foreground,
                   fontSize: SMALL_FONT_SIZE,
                   fontVariant: ["tabular-nums"],
                 }}
@@ -845,7 +875,18 @@ function DeviceCard({
                 {formatPercent(memPct)}
               </Text>
             </View>
-            <Meter theme={theme} percent={memPct} height={METER_HEIGHT} />
+            <Meter
+              theme={theme}
+              percent={mem.activePct}
+              idlePercent={mem.idlePct}
+              height={METER_HEIGHT}
+            />
+            {mem.idleMb > 50 ? (
+              <Text style={{ color: theme.colors.foregroundMuted, fontSize: SMALL_FONT_SIZE - 1 }}>
+                {formatMemMb(mem.idleMb)} reclaimable from{" "}
+                {device.idleService?.unit ?? "idle service"}
+              </Text>
+            ) : null}
             {device.sharedLeases > 0 && device.sharedRoomGb !== null ? (
               <Text style={{ color: theme.colors.foregroundMuted, fontSize: SMALL_FONT_SIZE - 1 }}>
                 {device.sharedLeases} shared lease{device.sharedLeases === 1 ? "" : "s"} ·{" "}

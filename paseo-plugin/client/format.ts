@@ -68,6 +68,32 @@ export function deviceMemPercent(device: Pick<GpuDevice, "memUsedMb" | "memTotal
   return Math.min(Math.max((device.memUsedMb / device.memTotalMb) * 100, 0), 100);
 }
 
+export interface MemSplit {
+  /** Memory in use by anything but the idle service, as a percent of the total. */
+  activePct: number;
+  /** Memory held by the idle service, which the broker stops when a lease is granted. */
+  idlePct: number;
+  idleMb: number;
+}
+
+/** Splits used memory into real use and what the idle service holds, like the web dashboard. */
+export function deviceMemSplit(
+  device: Pick<GpuDevice, "memUsedMb" | "memTotalMb" | "processes">,
+): MemSplit {
+  const total = device.memTotalMb;
+  const used = device.memUsedMb;
+  if (used === null || total === null || total <= 0) {
+    return { activePct: 0, idlePct: 0, idleMb: 0 };
+  }
+  const idleRaw = device.processes
+    .filter((p) => p.idleService && p.memMb !== null)
+    .reduce((sum, p) => sum + (p.memMb ?? 0), 0);
+  const idleMb = Math.min(Math.max(used, 0), idleRaw);
+  const activePct = Math.min(Math.max(((used - idleMb) / total) * 100, 0), 100);
+  const idlePct = Math.min(100 - activePct, (idleMb / total) * 100);
+  return { activePct, idlePct, idleMb };
+}
+
 export function percentSeverity(percent: number): Severity {
   if (percent >= 90) return "critical";
   if (percent >= 70) return "warning";

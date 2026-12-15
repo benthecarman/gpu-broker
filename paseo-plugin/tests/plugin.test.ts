@@ -3,6 +3,7 @@ import type { PluginServerContext, PluginSessionOpenRequest } from "@getpaseo/pl
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   deviceMemPercent,
+  deviceMemSplit,
   formatClockTime,
   formatCompactPercent,
   formatDuration,
@@ -336,6 +337,26 @@ describe("formatting", () => {
     expect(formatDuration(1898)).toBe("31m");
     expect(formatDuration(4 * 3600 + 28 * 60)).toBe("4h 28m");
     expect(deviceMemPercent({ memUsedMb: 76670, memTotalMb: 97887 })).toBeCloseTo(78.32, 1);
+    const proc = { pid: 1, name: "", label: "", user: null, elapsedS: null, cwd: null, beforeLease: false };
+    const split = deviceMemSplit({
+      memUsedMb: 90000,
+      memTotalMb: 100000,
+      processes: [
+        { ...proc, memMb: 80000, idleService: true },
+        { ...proc, memMb: 5000, idleService: false },
+      ],
+    });
+    expect(split.activePct).toBeCloseTo(10, 5);
+    expect(split.idlePct).toBeCloseTo(80, 5);
+    expect(split.idleMb).toBe(80000);
+    // A stale process reading can't make the idle share exceed what is in use.
+    expect(
+      deviceMemSplit({
+        memUsedMb: 1000,
+        memTotalMb: 100000,
+        processes: [{ ...proc, memMb: 80000, idleService: true }],
+      }),
+    ).toEqual({ activePct: 0, idlePct: 1, idleMb: 1000 });
     expect(formatClockTime(new Date(2026, 0, 1, 15, 5, 0).getTime() / 1000)).toBe("3:05 PM");
     expect(formatClockTime(new Date(2026, 0, 1, 0, 12, 0).getTime() / 1000)).toBe("12:12 AM");
     expect([43, 79, 80, 85, 89.9, 90, 95].map((t) => tempSeverity(t))).toEqual([
