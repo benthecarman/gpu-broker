@@ -38,6 +38,10 @@ echo '@@ps'
 if [ -n "$pids" ]; then
   ps -ww -o pid=,user=,etimes=,args= -p "$(echo $pids | tr ' ' ',')" 2>/dev/null
 fi
+echo '@@rss'
+if [ -n "$pids" ]; then
+  ps -o pid=,rss= -p "$(echo $pids | tr ' ' ',')" 2>/dev/null
+fi
 echo '@@proc'
 for p in $pids; do
   printf '%s\t%s\t%s\n' "$p" "$(tail -n 1 /proc/$p/cgroup 2>/dev/null)" "$(readlink /proc/$p/cwd 2>/dev/null)"
@@ -99,6 +103,7 @@ class Proc:
     cgroup: str | None = None
     cwd: str | None = None
     label: str | None = None
+    rss_mb: float | None = None
 
 
 @dataclass
@@ -175,6 +180,13 @@ def parse_probe(text: str) -> ProbeResult:
         parts = line.split(None, 3)
         if len(parts) >= 3 and parts[0].isdigit():
             ps[int(parts[0])] = parts
+    rss = {}
+    for line in sec.get("rss", []):
+        parts = line.split()
+        if len(parts) >= 2 and parts[0].isdigit():
+            kb = _num(parts[1])
+            if kb is not None:
+                rss[int(parts[0])] = kb / 1024
     procinfo = {}
     for line in sec.get("proc", []):
         parts = line.split("\t")
@@ -191,6 +203,8 @@ def parse_probe(text: str) -> ProbeResult:
             p.user = parts[1]
             p.elapsed_s = int(parts[2]) if parts[2].isdigit() else None
             p.cmd = redact(parts[3]) if len(parts) > 3 else None
+        if p.pid in rss:
+            p.rss_mb = rss[p.pid]
         if p.pid in procinfo:
             p.cgroup, p.cwd = (x or None for x in procinfo[p.pid])
         p.label = label_for(p, containers)
@@ -387,7 +401,11 @@ class Monitor:
                     "name": p.name,
                     "label": p.label,
                     "user": p.user,
-                    "mem_mb": p.mem_mb,
+                    "mem_mb": (
+                        p.mem_mb
+                        if p.mem_mb is not None
+                        else (round(p.rss_mb, 1) if unified and p.rss_mb is not None else None)
+                    ),
                     "elapsed_s": p.elapsed_s,
                     "cwd": p.cwd,
                     "cmd": p.cmd,

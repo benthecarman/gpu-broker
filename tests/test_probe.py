@@ -220,3 +220,47 @@ def test_describe_state_without_used_memory():
     dev = {"id": "s", "name": "S", "memory_gb": 120, "host": "s", "status": "free", "lease": None,
            "unleased": False, "processes": [], "util_pct": 5, "mem_total_mb": 1000, "mem_used_mb": None}
     assert "FREE" in describe_state({"devices": [dev], "queue": []})
+
+
+def test_unified_memory_falls_back_to_rss_when_nvidia_smi_reports_na():
+    spark_na = """\
+@@gpu
+0, GPU-ccc, NVIDIA GB10, [N/A], [N/A], 0, 42, 11.0
+@@gpu_rc 0
+@@apps
+GPU-ccc, 12345, mesh-llm, [N/A]
+@@meminfo
+MemTotal:       127533484 kB
+MemAvailable:    82000000 kB
+@@ps
+ 12345 ben 600 /home/ben/.local/bin/mesh-llm serve --auto
+@@rss
+ 12345 37748736
+@@proc
+12345\t0::/system.slice/mesh-llm.service\t/var/lib/mesh-llm
+@@docker
+@@end
+"""
+    cfg = parse(
+        {
+            "hosts": [{"name": "spark-alpha", "ssh": "ben@spark-alpha"}],
+            "devices": [
+                {
+                    "id": "spark-alpha",
+                    "host": "spark-alpha",
+                    "uuid": "GPU-ccc",
+                    "memory_gb": 120,
+                    "idle_service": {"unit": "mesh-llm.service"},
+                }
+            ],
+        }
+    )
+    m = Monitor(cfg, runner=fake_runner({"spark-alpha": spark_na}), clock=lambda: 1000.0)
+    m.poll(cfg.hosts[0])
+    dev = m.devices()[0]
+    assert dev["unified_memory"] is True
+    assert dev["processes"][0]["idle_service"] is True
+    assert dev["processes"][0]["mem_mb"] == pytest.approx(36864.0, abs=0.1)
+    info = m.device_infos()[0]
+    assert info.idle_service_gb == pytest.approx(36.0, abs=0.1)
+    assert info.procs == ()

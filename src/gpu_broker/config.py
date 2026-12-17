@@ -49,6 +49,8 @@ class IdleServiceConfig:
     start_delay_seconds: float = 300.0
     # How long to wait for `systemctl stop` and GPU processes to clear on grant.
     stop_timeout_seconds: float = 300.0
+    # Manage a systemd --user unit instead of a system unit.
+    user: bool = False
 
     def __post_init__(self):
         self.unit = self.unit.strip()
@@ -117,11 +119,15 @@ def _parse_idle_service(raw, device_id: str) -> IdleServiceConfig | None:
         raise ValueError(f"device {device_id!r} idle_service must be a string or table")
     if not raw.get("unit") or not isinstance(raw.get("unit"), str):
         raise ValueError(f"device {device_id!r} idle_service needs a unit name")
+    user = raw.get("user", False)
+    if not isinstance(user, bool):
+        raise ValueError(f"device {device_id!r} idle_service.user must be a boolean")
     return IdleServiceConfig(
         unit=raw["unit"],
         processes=list(raw.get("processes", [])),
         start_delay_seconds=float(raw.get("start_delay_seconds", 300.0)),
         stop_timeout_seconds=float(raw.get("stop_timeout_seconds", 300.0)),
+        user=user,
     )
 
 

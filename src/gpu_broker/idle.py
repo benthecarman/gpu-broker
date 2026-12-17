@@ -40,12 +40,20 @@ BACKOFF_MAX_S = 600.0
 STOP_RETRY_S = 30.0
 
 
-def run_systemctl(host: HostConfig, action: str, unit: str, timeout: float = 30.0) -> tuple[int, str, str]:
-    """Run ``systemctl <action> <unit>`` locally or over SSH."""
+def run_systemctl(
+    host: HostConfig,
+    action: str,
+    unit: str,
+    timeout: float = 30.0,
+    *,
+    user: bool = False,
+) -> tuple[int, str, str]:
+    """Run ``systemctl [--user] <action> <unit>`` locally or over SSH."""
+    base = ["systemctl", "--user"] if user else ["systemctl"]
     if action == "start":
-        args = ["systemctl", "start", "--no-block", unit]
+        args = [*base, "start", "--no-block", unit]
     else:
-        args = ["systemctl", action, unit]
+        args = [*base, action, unit]
     cmd = ["ssh", *SSH_OPTS, host.ssh, *args] if host.ssh else args
     proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
     return proc.returncode, proc.stdout.strip(), proc.stderr.strip()
@@ -57,6 +65,7 @@ class ServiceState:
     host: HostConfig
     cfg: IdleServiceConfig
     action_lock: threading.Lock = field(default_factory=threading.Lock)
+    wake: threading.Event = field(default_factory=threading.Event)
     state: str = "unknown"  # unknown | running | starting | stopping | stopped | failed
     idle_since: float | None = None
     delay_start: bool = False
@@ -88,7 +97,6 @@ class IdleManager:
         self.sleep = sleep
         self._lock = threading.Lock()
         self._stop = threading.Event()
-        self._wake = threading.Event()
         hosts = {h.name: h for h in cfg.hosts}
         self._services: dict[str, ServiceState] = {}
         for d in cfg.devices:
@@ -106,23 +114,33 @@ class IdleManager:
         if not self._services:
             return
 
-        def loop():
-            while not self._stop.is_set():
-                self._wake.clear()
-                try:
-                    self.reconcile()
-                except Exception:  # noqa: BLE001 - keep the loop alive
-                    log.exception("idle service reconcile failed")
-                self._wake.wait(interval)
+        # Reconcile each device on its own thread so a slow SSH host or long
+        # stop timeout on one machine never stalls other devices.
+        for dev_id, st in self._services.items():
+            def loop(dev_id: str = dev_id, st: ServiceState = st):
+                while not self._stop.is_set():
+                    st.wake.clear()
+                    try:
+                        self.reconcile_device(dev_id)
+                    except Exception:  # noqa: BLE001 - keep the loop alive
+                        log.exception("idle service reconcile failed for %s", dev_id)
+                    st.wake.wait(interval)
 
-        threading.Thread(target=loop, name="idle-services", daemon=True).start()
+            threading.Thread(target=loop, name=f"idle-{dev_id}", daemon=True).start()
 
     def stop(self) -> None:
         self._stop.set()
-        self._wake.set()
+        for st in self._services.values():
+            st.wake.set()
 
-    def notify(self) -> None:
-        self._wake.set()
+    def notify(self, device_id: str | None = None) -> None:
+        if device_id is not None:
+            st = self._services.get(device_id)
+            if st is not None:
+                st.wake.set()
+            return
+        for st in self._services.values():
+            st.wake.set()
 
     def on_lease_ended(self, device_id: str | None) -> None:
         """Start the idle cooldown immediately when a device's last lease ends."""
@@ -137,7 +155,7 @@ class IdleManager:
                 st.failures = 0
                 st.backoff_until = 0.0
                 st.stop_error_until = 0.0
-        self._wake.set()
+        st.wake.set()
 
     def status(self, device_id: str, leased: bool, foreign: bool) -> dict | None:
         """Cached idle service status for API/dashboard (never blocks on systemctl)."""
@@ -187,24 +205,34 @@ class IdleManager:
                     return None
             return self._stop_locked(st)
 
+    def reconcile_device(self, device_id: str) -> None:
+        """Bring one configured idle service in line with current leases."""
+        st = self._services.get(device_id)
+        if st is None or not st.action_lock.acquire(blocking=False):
+            return
+        try:
+            self._reconcile_one(st)
+        finally:
+            st.action_lock.release()
+
     def reconcile(self) -> None:
         """Bring every configured idle service in line with current leases."""
-        for st in self._services.values():
-            if not st.action_lock.acquire(blocking=False):
-                continue
-            try:
-                self._reconcile_one(st)
-            finally:
-                st.action_lock.release()
+        for dev_id in self._services:
+            self.reconcile_device(dev_id)
 
     # -- internals ---------------------------------------------------------
+
+    def _run(self, st: ServiceState, action: str, timeout: float) -> tuple[int, str, str]:
+        if st.cfg.user:
+            return self.runner(st.host, action, st.cfg.unit, timeout=timeout, user=True)
+        return self.runner(st.host, action, st.cfg.unit, timeout=timeout)
 
     def _device_snapshot(self, device_id: str) -> dict | None:
         return next((d for d in self.monitor.devices() if d["id"] == device_id), None)
 
     def _query_state(self, st: ServiceState) -> tuple[str | None, str | None]:
         try:
-            rc, out, err = self.runner(st.host, "is-active", st.cfg.unit, timeout=10.0)
+            rc, out, err = self._run(st, "is-active", timeout=10.0)
         except Exception as e:  # noqa: BLE001
             msg = "systemctl is-active timed out" if isinstance(e, subprocess.TimeoutExpired) else str(e)
             return None, msg
@@ -241,8 +269,8 @@ class IdleManager:
         log.info("stopping idle service %s on %s for active lease", st.cfg.unit, st.device_id)
         stop_err = None
         try:
-            rc, out, err = self.runner(
-                st.host, "stop", st.cfg.unit, timeout=max(5.0, deadline - self.clock())
+            rc, out, err = self._run(
+                st, "stop", timeout=max(5.0, deadline - self.clock())
             )
             if rc != 0:
                 stop_err = (err or out or f"systemctl stop exited with status {rc}")[:200]
@@ -405,7 +433,7 @@ class IdleManager:
 
         log.info("starting idle service %s on %s", st.cfg.unit, st.device_id)
         try:
-            rc, out, err = self.runner(st.host, "start", st.cfg.unit, timeout=15.0)
+            rc, out, err = self._run(st, "start", timeout=15.0)
         except Exception as e:  # noqa: BLE001
             rc, out, err = 1, "", ("systemctl start timed out" if isinstance(e, subprocess.TimeoutExpired) else str(e))
 

@@ -418,3 +418,252 @@ def test_idle_service_over_http_and_mcp(tmp_path):
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+def test_run_systemctl_supports_ssh_and_user_scope(monkeypatch):
+    from gpu_broker.config import HostConfig
+    from gpu_broker.idle import run_systemctl
+
+    seen = []
+
+    def fake_run(cmd, **kwargs):
+        seen.append(cmd)
+
+        class P:
+            returncode = 0
+            stdout = "active\n"
+            stderr = ""
+
+        return P()
+
+    monkeypatch.setattr("gpu_broker.idle.subprocess.run", fake_run)
+    local = HostConfig(name="local")
+    remote = HostConfig(name="spark-alpha", ssh="ben@100.94.117.58")
+
+    run_systemctl(local, "is-active", "mesh-llm.service")
+    run_systemctl(local, "start", "mesh-llm.service", user=True)
+    run_systemctl(remote, "stop", "mesh-llm.service")
+    run_systemctl(remote, "start", "mesh-llm.service", user=True)
+
+    assert seen[0] == ["systemctl", "is-active", "mesh-llm.service"]
+    assert seen[1] == ["systemctl", "--user", "start", "--no-block", "mesh-llm.service"]
+    assert seen[2][:1] == ["ssh"] and seen[2][-4:] == ["ben@100.94.117.58", "systemctl", "stop", "mesh-llm.service"]
+    assert seen[3][:1] == ["ssh"] and seen[3][-6:] == [
+        "ben@100.94.117.58",
+        "systemctl",
+        "--user",
+        "start",
+        "--no-block",
+        "mesh-llm.service",
+    ]
+
+
+def test_independent_remote_sparks_reclaim_mesh_llm_and_account_unified_memory(tmp_path):
+    clock = Clock()
+    cfg = parse(
+        {
+            "server": {"bind": "127.0.0.1", "port": 0},
+            "hosts": [
+                {"name": "spark-alpha", "ssh": "ben@100.94.117.58", "poll_seconds": 15},
+                {"name": "spark-bravo", "ssh": "ben@100.80.171.117", "poll_seconds": 15},
+            ],
+            "devices": [
+                {
+                    "id": "spark-alpha",
+                    "host": "spark-alpha",
+                    "uuid": "GPU-alpha",
+                    "memory_gb": 120,
+                    "tags": ["spark"],
+                    "idle_service": {
+                        "unit": "mesh-llm.service",
+                        "start_delay_seconds": 300,
+                        "stop_timeout_seconds": 300,
+                    },
+                },
+                {
+                    "id": "spark-bravo",
+                    "host": "spark-bravo",
+                    "uuid": "GPU-bravo",
+                    "memory_gb": 120,
+                    "tags": ["spark"],
+                    "idle_service": {
+                        "unit": "mesh-llm.service",
+                        "start_delay_seconds": 300,
+                        "stop_timeout_seconds": 300,
+                        "user": True,
+                    },
+                },
+            ],
+        }
+    )
+
+    assert cfg.devices[0].idle_service.user is False
+    assert cfg.devices[1].idle_service.user is True
+
+    units = {("spark-alpha", "mesh-llm.service"): "active", ("spark-bravo", "mesh-llm.service"): "active"}
+    calls: list[tuple[str, str, str, bool]] = []
+
+    def probe(host) -> str:
+        uuid = "GPU-alpha" if host.name == "spark-alpha" else "GPU-bravo"
+        up = units[(host.name, "mesh-llm.service")] == "active"
+        # 120 GiB total; 4 GiB OS + 40 GiB mesh-llm when active.
+        avail_kb = (120 - 4 - (40 if up else 0)) * 1024 * 1024
+        total_kb = 120 * 1024 * 1024
+        apps = [f"{uuid}, 5000, mesh-llm, [N/A]"] if up else []
+        ps = [" 5000 ben 600 mesh-llm serve --auto"] if up else []
+        rss = [f" 5000 {40 * 1024 * 1024}"] if up else []
+        proc = ["5000\t0::/system.slice/mesh-llm.service\t/var/lib/mesh-llm"] if up else []
+        return "\n".join(
+            [
+                "@@gpu",
+                f"0, {uuid}, NVIDIA GB10, [N/A], [N/A], 0, 41, 10.0",
+                "@@gpu_rc 0",
+                "@@apps",
+                *apps,
+                "@@meminfo",
+                f"MemTotal: {total_kb} kB",
+                f"MemAvailable: {avail_kb} kB",
+                "@@ps",
+                *ps,
+                "@@rss",
+                *rss,
+                "@@proc",
+                *proc,
+                "@@docker",
+                "@@end",
+                "",
+            ]
+        )
+
+    def systemctl(host, action: str, unit: str, timeout: float = 30.0, *, user: bool = False):
+        calls.append((host.name, action, unit, user))
+        key = (host.name, unit)
+        if action == "is-active":
+            st = units.get(key, "inactive")
+            return (0 if st == "active" else 3), st, ""
+        if action == "stop":
+            units[key] = "inactive"
+            return 0, "", ""
+        if action == "start":
+            units[key] = "active"
+            return 0, "", ""
+        return 1, "", f"unknown {action}"
+
+    store = Store(str(tmp_path / "b.db"), clock=clock, default_ttl_s=600, max_ttl_s=3600)
+    monitor = Monitor(cfg, runner=probe, clock=clock)
+    for h in cfg.hosts:
+        monitor.poll(h)
+    idle = IdleManager(cfg, store, monitor, runner=systemctl, clock=clock, sleep=lambda s: setattr(clock, "t", clock.t + s))
+    app = App(cfg, store, monitor, idle=idle)
+    app.sync()
+    idle.reconcile()
+
+    devs = {d["id"]: d for d in app.state()["devices"]}
+    # 120 - 2 headroom - 4 OS = 114 GB reclaimable shared room even while mesh-llm holds 40 GB.
+    assert devs["spark-alpha"]["shared_room_gb"] == pytest.approx(114.0, abs=0.2)
+    assert devs["spark-bravo"]["shared_room_gb"] == pytest.approx(114.0, abs=0.2)
+    assert devs["spark-alpha"]["status"] == "free"
+    assert devs["spark-bravo"]["status"] == "free"
+    assert ("spark-alpha", "is-active", "mesh-llm.service", False) in calls
+    assert ("spark-bravo", "is-active", "mesh-llm.service", True) in calls
+
+    # Leasing spark-alpha stops only spark-alpha's mesh-llm; spark-bravo stays running.
+    calls.clear()
+    lease = app.call("POST", "/api/leases", {"holder": "agent", "purpose": "eval", "device": "spark-alpha"})
+    assert lease["state"] == "active"
+    assert lease["device_processes"] == []
+    assert units[("spark-alpha", "mesh-llm.service")] == "inactive"
+    assert units[("spark-bravo", "mesh-llm.service")] == "active"
+    assert ("spark-alpha", "stop", "mesh-llm.service", False) in calls
+    assert not any(h == "spark-bravo" for h, _, _, _ in calls)
+
+    # Releasing waits the full 300s cooldown, then brings spark-alpha back up.
+    app.call("POST", f"/api/leases/{lease['id']}/release", {})
+    clock.t += 299.0
+    for h in cfg.hosts:
+        monitor.poll(h)
+    idle.reconcile()
+    assert units[("spark-alpha", "mesh-llm.service")] == "inactive"
+
+    clock.t += 2.0
+    for h in cfg.hosts:
+        monitor.poll(h)
+    idle.reconcile()
+    assert ("spark-alpha", "start", "mesh-llm.service", False) in calls
+    assert units[("spark-alpha", "mesh-llm.service")] == "active"
+
+
+def test_per_device_reconcile_threads_do_not_block_other_devices(tmp_path):
+    clock = Clock()
+    cfg = parse(
+        {
+            "hosts": [
+                {"name": "spark-alpha", "ssh": "ben@100.94.117.58", "poll_seconds": 15},
+                {"name": "spark-bravo", "ssh": "ben@100.80.171.117", "poll_seconds": 15},
+            ],
+            "devices": [
+                {
+                    "id": "spark-alpha",
+                    "host": "spark-alpha",
+                    "uuid": "GPU-alpha",
+                    "memory_gb": 120,
+                    "idle_service": {"unit": "mesh-llm.service", "start_delay_seconds": 0},
+                },
+                {
+                    "id": "spark-bravo",
+                    "host": "spark-bravo",
+                    "uuid": "GPU-bravo",
+                    "memory_gb": 120,
+                    "idle_service": {"unit": "mesh-llm.service", "start_delay_seconds": 0},
+                },
+            ],
+        }
+    )
+    alpha_entered = threading.Event()
+    release_alpha = threading.Event()
+    bravo_started = threading.Event()
+
+    def probe(host) -> str:
+        uuid = "GPU-alpha" if host.name == "spark-alpha" else "GPU-bravo"
+        return "\n".join(
+            [
+                "@@gpu",
+                f"0, {uuid}, NVIDIA GB10, [N/A], [N/A], 0, 41, 10.0",
+                "@@gpu_rc 0",
+                "@@apps",
+                "@@meminfo",
+                "MemTotal: 125829120 kB",
+                "MemAvailable: 120000000 kB",
+                "@@ps",
+                "@@proc",
+                "@@docker",
+                "@@end",
+                "",
+            ]
+        )
+
+    def systemctl(host, action: str, unit: str, timeout: float = 30.0):
+        if host.name == "spark-alpha":
+            alpha_entered.set()
+            release_alpha.wait(timeout=5.0)
+            return 3, "inactive", ""
+        if action == "is-active":
+            return 3, "inactive", ""
+        if action == "start":
+            bravo_started.set()
+            return 0, "", ""
+        return 0, "", ""
+
+    store = Store(str(tmp_path / "b.db"), clock=clock)
+    monitor = Monitor(cfg, runner=probe, clock=clock)
+    for h in cfg.hosts:
+        monitor.poll(h)
+    idle = IdleManager(cfg, store, monitor, runner=systemctl, clock=clock)
+    idle.start(interval=0.05)
+    try:
+        assert alpha_entered.wait(timeout=2.0)
+        # While spark-alpha's SSH call is hung, spark-bravo still reconciles and starts.
+        assert bravo_started.wait(timeout=2.0)
+    finally:
+        release_alpha.set()
+        idle.stop()
