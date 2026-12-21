@@ -124,9 +124,12 @@ Add to `~/.gemini/config/mcp_config.json` (marking the four tools eager keeps th
 The MCP server already sends usage instructions to connected agents, and adding a short rule to your global agent instructions reinforces it:
 
 ```markdown
-Before running GPU workloads, call `gpu-broker` (`list_gpus` then `request_gpu`),
-pin jobs with `CUDA_VISIBLE_DEVICES=<gpu_uuid>`, renew leases on long runs, and
-call `release_gpu` as soon as you finish.
+Before running GPU workloads, call `gpu-broker` (`list_gpus` then `request_gpu`,
+or wrap commands with `gpu-broker run`), pin jobs with
+`CUDA_VISIBLE_DEVICES=<gpu_uuid>`, renew leases on long runs, and call
+`release_gpu` as soon as you finish. When coordinating subagents or a swarm,
+let every worker request its own lease through `gpu-broker` instead of
+restricting GPU access to one worker.
 ```
 
 ### MCP tools

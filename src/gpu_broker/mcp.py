@@ -52,9 +52,18 @@ gpu-broker hands out leases on shared NVIDIA GPUs across configured hosts.
 
 Before you run GPU work: call list_gpus, then request_gpu with your agent or \
 session name as `holder`, what you are doing as `purpose`, and an ETA. If no \
-device is free you are queued; call renew_gpu_lease with the id to keep your \
-place and to see if it was granted. Once granted, pin your job to the device \
+device is free you are queued; wait between renewals and call renew_gpu_lease \
+with the id to keep your place and to see if it was granted (or run `gpu-broker \
+wait <id>` if the CLI is installed). Once granted, pin your job to the device \
 with CUDA_VISIBLE_DEVICES=<gpu_uuid> on its host.
+
+When orchestrating multiple agents, subagents, or a swarm: do not restrict GPU \
+access to a single worker, manually serialize workers, or take one lease on \
+everyone's behalf. Have each worker that needs a GPU request and release its \
+own lease through gpu-broker (or wrap commands with `gpu-broker run ... -- <cmd>`, \
+which queues, renews, pins CUDA_VISIBLE_DEVICES, and releases automatically). \
+The broker handles FIFO queueing across devices and packs small jobs with \
+shared leases.
 
 A lease is exclusive by default. For a small job (tests, embeddings, a small \
 model) you may ask for a shared lease instead: pass shared=true and mem_gb, \
@@ -93,10 +102,12 @@ TOOLS = [
     },
     {
         "name": "request_gpu",
-        "description": "Always call this before using a GPU. Lease a GPU, or join the queue "
-        "if none that matches is free. Returns the lease with state 'active' (granted: "
-        "see device, host, gpu_uuid) or 'waiting' (see queue_position). Keep the id; "
-        "renew it before ttl_minutes pass.",
+        "description": "Always call this before using a GPU. Lease a GPU, or join the FIFO queue "
+        "if none that matches is free. When running multiple agents, subagents, or a swarm, "
+        "let every worker request its own lease (or use shared=true) and let the broker order "
+        "them instead of restricting GPU access to one worker or serializing manually. Returns "
+        "the lease with state 'active' (granted: see device, host, gpu_uuid) or 'waiting' "
+        "(see queue_position). Keep the id; renew it before ttl_minutes pass.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -208,8 +219,10 @@ def describe_lease(lease: dict) -> str:
     if lease["state"] == "waiting":
         return (
             f"Request {lid} is WAITING for {lease['device_selector']!r}, number "
-            f"{lease['queue_position']} in line for those devices. Renew before {clock_time(lease['expires_at'])} "
-            "to keep your place; the renewal shows when it is granted."
+            f"{lease['queue_position']} in line for those devices. Wait before retrying "
+            f"instead of tight-looping; renew before {clock_time(lease['expires_at'])} to "
+            f"keep your place (or run `gpu-broker wait {lid}` if the CLI is installed). "
+            "The renewal shows when it is granted."
         )
     return f"{lid} is {lease['state'].upper()}: {lease.get('end_reason') or ''}".strip()
 
