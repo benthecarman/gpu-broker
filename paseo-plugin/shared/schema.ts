@@ -143,6 +143,17 @@ export const gpuBrokerStateRpc = defineRpc({
   }),
 });
 
+/** Move a waiting request to the front of the queue. */
+export const gpuBumpRpc = defineRpc({
+  name: "gpu.bump",
+  input: z.object({ id: z.string().regex(/^L-[0-9a-f]+$/) }),
+  output: z.object({
+    /** Why the request could not be moved, or null when it was. */
+    error: z.string().nullable(),
+    state: gpuBrokerStateRpc.output,
+  }),
+});
+
 export type DeviceStatus = z.infer<typeof deviceStatusSchema>;
 export type FooterMetric = z.infer<typeof footerMetricSchema>;
 export type DeviceScope = z.infer<typeof deviceScopeSchema>;
@@ -152,3 +163,4 @@ export type GpuLease = z.infer<typeof gpuLeaseSchema>;
 export type GpuIdleService = z.infer<typeof gpuIdleServiceSchema>;
 export type GpuDevice = z.infer<typeof gpuDeviceSchema>;
 export type GpuBrokerState = z.infer<typeof gpuBrokerStateRpc.output>;
+export type GpuBumpResult = z.infer<typeof gpuBumpRpc.output>;

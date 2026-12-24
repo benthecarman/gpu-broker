@@ -277,7 +277,7 @@ A request and the lease it becomes share one id (`L-1a2b3c4d`). Its state moves 
 - A lease is exclusive by default. Sharing is opt-in (see below).
 - A request names a device id (`rtx5090`), a tag (`spark`, `local`), a host name (`gpu-server`), a comma-separated list of these, or `any`. It can also require `min_mem_gb` of total memory.
 - The queue is first come, first served. `queue_position` counts only earlier requests that compete for the same devices, so a later request can still take a device that no earlier waiter can use. When several devices fit, the smallest one wins.
-- To let a waiting request jump the queue, click "Move to front" on the dashboard, run `gpu-broker bump <id>`, or pass `--front` to `gpu-broker request` or `run`. It gets the next device that fits it. Active leases are never cut short, and the latest bump goes first. There is no MCP tool for it, and agents are told not to do it unless you ask.
+- To let a waiting request jump the queue, click "Move to front" on the dashboard or the up arrow in the Paseo popover, run `gpu-broker bump <id>`, or pass `--front` to `gpu-broker request` or `run`. It gets the next device that fits it. Active leases are never cut short, and the latest bump goes first. There is no MCP tool for it, and agents are told not to do it unless you ask.
 - Every waiting request and active lease has a TTL (30 minutes by default, 24 hours max). Renewing resets it. If a holder stops renewing, the lease expires and the next waiter gets the device.
 - The ETA is advisory; past the ETA the dashboard shows "Past ETA".
 - Offline devices are not handed out. After a daemon restart, every live lease gets at least 5 more minutes of grace time.

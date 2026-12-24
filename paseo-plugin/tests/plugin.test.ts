@@ -12,7 +12,7 @@ import {
   shortDeviceLabel,
   tempSeverity,
 } from "../client/format";
-import { deviceIcon, GPU_ICON, SPARK_ICON } from "../client/icons";
+import { deviceIcon, GPU_ICON, MOVE_TO_FRONT_ICON, SPARK_ICON } from "../client/icons";
 import {
   buildAgentLink,
   buildWorkspaceLink,
@@ -34,6 +34,7 @@ import {
 import {
   DEFAULT_GPU_BROKER_SETTINGS,
   gpuBrokerStateRpc,
+  gpuBumpRpc,
   type GpuBrokerSettings,
   type GpuLease,
   type GpuSample,
@@ -42,6 +43,7 @@ import {
 describe("icons", () => {
   it("passes Paseo SVG icon validation and picks the right icon per device", () => {
     expect(findSvgIconProblem(GPU_ICON.svg)).toBeNull();
+    expect(findSvgIconProblem(MOVE_TO_FRONT_ICON.svg)).toBeNull();
     expect(findSvgIconProblem(SPARK_ICON.svg)).toBeNull();
     expect(
       deviceIcon({ id: "rtx5090", name: "RTX 5090", tags: ["local"], unifiedMemory: false }),
@@ -564,6 +566,54 @@ describe("state normalization and poller", () => {
       history,
     );
     expect(second.devices[0].history.map((s) => s.utilPct)).toEqual([80, 65]);
+  });
+
+  function bumpBroker(respond: () => Response) {
+    const waiter = (id: string) => ({ id, holder: id, purpose: "x", state: "waiting" });
+    let order = ["L-1", "L-2"];
+    const posts: string[] = [];
+    const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+      if (init?.method === "POST") {
+        posts.push(url);
+        const response = respond();
+        if (response.ok) order = ["L-2", "L-1"];
+        return response;
+      }
+      return new Response(JSON.stringify({ ...samplePayload, queue: order.map(waiter) }));
+    }) as unknown as typeof fetch;
+    return { posts, poller: startBrokerPoller(DEFAULT_GPU_BROKER_SETTINGS, fetchMock) };
+  }
+
+  it("moves a request to the front and returns the new queue", async () => {
+    const { posts, poller } = bumpBroker(() => new Response("{}"));
+    try {
+      expect((await poller.read()).queue.map((q) => q.id)).toEqual(["L-1", "L-2"]);
+      const result = gpuBumpRpc.output.parse(await poller.bump("L-2"));
+      expect(posts).toEqual([`${poller.reachableUrl()}/api/leases/L-2/bump`]);
+      expect(result.error).toBeNull();
+      expect(result.state.queue.map((q) => q.id)).toEqual(["L-2", "L-1"]);
+    } finally {
+      poller.stop();
+    }
+    expect(gpuBumpRpc.input.safeParse({ id: "L-1/../x" }).success).toBe(false);
+  });
+
+  it("reports why a request could not be moved", async () => {
+    const cases: [number, string, RegExp][] = [
+      [409, "request L-2 is cancelled", /^request L-2 is cancelled$/],
+      [404, "no route for POST /api/leases/L-2/bump", /too old/],
+    ];
+    for (const [status, error, expected] of cases) {
+      const { poller } = bumpBroker(() => new Response(JSON.stringify({ error }), { status }));
+      try {
+        await poller.read();
+        const result = await poller.bump("L-2");
+        expect(result.error).toMatch(expected);
+        expect(result.state.queue).toHaveLength(2);
+      } finally {
+        poller.stop();
+      }
+    }
   });
 
   it("uses daemon public_url for dashboard link and supports local device filtering", async () => {

@@ -5,6 +5,7 @@ import {
   DEFAULT_GPU_BROKER_SETTINGS,
   gpuBrokerSettings,
   gpuBrokerStateRpc,
+  gpuBumpRpc,
 } from "./shared/schema";
 
 // How long an opening agent may wait for the first poll to find the broker.
@@ -30,6 +31,7 @@ export default function contribute(server: PluginServerContext) {
   });
 
   server.handle(gpuBrokerStateRpc, () => poller.read());
+  server.handle(gpuBumpRpc, ({ id }) => poller.bump(id));
 
   // Give each agent a gpu-broker MCP server that names the agent, so its leases can link back to
   // it. Older daemons have no addHook; they just don't get attribution.

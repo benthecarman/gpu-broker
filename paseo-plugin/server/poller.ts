@@ -8,6 +8,7 @@ import {
   type DeviceStatus,
   type GpuBrokerSettings,
   type GpuBrokerState,
+  type GpuBumpResult,
   type GpuDevice,
   type GpuIdleService,
   type GpuLease,
@@ -18,6 +19,8 @@ import {
 export const LOCAL_DEFAULT_URL = "http://127.0.0.1:7878";
 const HISTORY_LENGTH = 60;
 const REQUEST_TIMEOUT_MS = 4000;
+// Moving a request can grant it, and the broker may stop an idle service before it answers.
+const BUMP_TIMEOUT_MS = 30_000;
 
 export interface ParsedBrokerConfig {
   clientUrl: string | null;
@@ -424,6 +427,8 @@ export function normalizeBrokerState(
 
 export interface BrokerPoller {
   read(): Promise<GpuBrokerState>;
+  /** Move a waiting request to the front of the queue, then poll again. */
+  bump(id: string): Promise<GpuBumpResult>;
   /** The broker URL the last poll reached, or null when the broker is unreachable. */
   reachableUrl(): string | null;
   settings(): GpuBrokerSettings;
@@ -544,6 +549,30 @@ export function startBrokerPoller(
     return inFlight;
   }
 
+  /** Ask the broker to move a request; returns why it could not, or null. */
+  async function postBump(url: string, id: string): Promise<string | null> {
+    try {
+      const response = await fetchImpl(`${url}/api/leases/${id}/bump`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: "{}",
+        signal: AbortSignal.timeout(BUMP_TIMEOUT_MS),
+      });
+      if (response.ok) return null;
+      const body = (await response.json().catch(() => null)) as { error?: unknown } | null;
+      const message = asString(body?.error, `HTTP ${response.status} from ${url}`);
+      return message.startsWith("no route for")
+        ? "This gpu-broker is too old to move requests. Update it first."
+        : message;
+    } catch (err) {
+      return err instanceof Error ? err.message : String(err);
+    }
+  }
+
+  function reachableUrl(): string | null {
+    return latest.error === null && lastWorkingUrl ? lastWorkingUrl : null;
+  }
+
   function scheduleNext(): void {
     if (stopped) return;
     if (timer) clearTimeout(timer);
@@ -563,9 +592,16 @@ export function startBrokerPoller(
       }
       return latest;
     },
-    reachableUrl() {
-      return latest.error === null && lastWorkingUrl ? lastWorkingUrl : null;
+    async bump(id: string) {
+      const url = reachableUrl();
+      if (!url) return { error: latest.error ?? "gpu-broker is unreachable", state: latest };
+      const error = await postBump(url, id);
+      // A poll already under way may have read the queue before the move.
+      if (inFlight) await inFlight;
+      await pollOnce();
+      return { error, state: latest };
     },
+    reachableUrl,
     settings() {
       return settings;
     },

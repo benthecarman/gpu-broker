@@ -11,11 +11,13 @@ import {
   type PluginSidebarItemProps,
   type WorkspaceRef,
 } from "@getpaseo/plugin/client";
-import { Icon, ScrollView } from "@getpaseo/plugin/client/ui";
-import { useQuery } from "@tanstack/react-query";
+import { Icon, ScrollView, useToast } from "@getpaseo/plugin/client/ui";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useState } from "react";
 import { Pressable, Text, View, type PressableStateCallbackType, type ViewStyle } from "react-native";
 import {
   gpuBrokerStateRpc,
+  gpuBumpRpc,
   type FooterMetric,
   type GpuBrokerState,
   type GpuDevice,
@@ -39,7 +41,7 @@ import {
   statusLabel,
   type Severity,
 } from "./format";
-import { deviceIcon, GPU_ICON } from "./icons";
+import { deviceIcon, GPU_ICON, MOVE_TO_FRONT_ICON } from "./icons";
 import {
   buildAgentLink,
   buildWorkspaceLink,
@@ -59,10 +61,12 @@ const MIN_FILL_WIDTH = 2;
 // How strongly the idle service's reclaimable memory shows next to real use.
 const IDLE_FILL_OPACITY = 0.35;
 
+const STATE_QUERY_KEY = ["gpu-broker-state"];
+
 export function useGpuBrokerState() {
   const getState = useRpc(gpuBrokerStateRpc);
   return useQuery({
-    queryKey: ["gpu-broker-state"],
+    queryKey: STATE_QUERY_KEY,
     queryFn: () => getState({}),
     refetchInterval: (query) => query.state.data?.pollIntervalMs ?? 3000,
   });
@@ -953,6 +957,76 @@ function DeviceCard({
   );
 }
 
+/** One waiting request, with a button to move it to the front unless it is there already. */
+function QueueRow({ theme, item, first }: { theme: PluginTheme; item: GpuLease; first: boolean }) {
+  const bump = useRpc(gpuBumpRpc);
+  const queryClient = useQueryClient();
+  const toast = useToast();
+  const [moving, setMoving] = useState(false);
+
+  const moveToFront = async () => {
+    setMoving(true);
+    try {
+      const { error, state } = await bump({ id: item.id });
+      // A poll the popover already started could overwrite this with the old order.
+      await queryClient.cancelQueries({ queryKey: STATE_QUERY_KEY });
+      queryClient.setQueryData(STATE_QUERY_KEY, state);
+      if (error) toast.error(error);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Could not move the request");
+    } finally {
+      setMoving(false);
+    }
+  };
+
+  return (
+    <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+      <View style={{ flex: 1, minWidth: 0, gap: 1 }}>
+        <View style={{ flexDirection: "row", justifyContent: "space-between", gap: 6 }}>
+          <Text
+            numberOfLines={1}
+            style={{ flex: 1, color: theme.colors.foreground, fontSize: SMALL_FONT_SIZE }}
+          >
+            {item.holder}
+          </Text>
+          <Text style={{ color: theme.colors.foregroundMuted, fontSize: SMALL_FONT_SIZE - 1 }}>
+            {item.deviceSelector ?? "any"}
+            {item.shared && item.memGb !== null ? ` · ${item.memGb} GB` : ""}
+          </Text>
+        </View>
+        {item.purpose ? (
+          <Text
+            numberOfLines={1}
+            style={{ color: theme.colors.foregroundMuted, fontSize: SMALL_FONT_SIZE - 1 }}
+          >
+            {item.purpose}
+          </Text>
+        ) : null}
+      </View>
+      {first ? null : (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={`Move ${item.holder}'s request to the front of the queue`}
+          disabled={moving}
+          hitSlop={6}
+          onPress={() => {
+            void moveToFront();
+          }}
+          style={({ hovered }: PressableStateCallbackType & { hovered?: boolean }) => ({
+            flexShrink: 0,
+            padding: 4,
+            borderRadius: 6,
+            backgroundColor: hovered ? theme.colors.surface2 : undefined,
+            opacity: moving ? 0.5 : 1,
+          })}
+        >
+          <Icon icon={MOVE_TO_FRONT_ICON} size={ICON_SIZE} color={theme.colors.foregroundMuted} />
+        </Pressable>
+      )}
+    </View>
+  );
+}
+
 function fleetSubtitle(data: GpuBrokerState): string {
   const counts = { leased: 0, shared: 0, free: 0, unleased: 0, offline: 0 };
   for (const d of data.devices) {
@@ -1075,29 +1149,8 @@ function GpuPopover({ theme, layout, close }: PluginPopoverProps) {
             <Text style={{ color: theme.colors.statusWarning, fontSize: SMALL_FONT_SIZE, fontWeight: "600" }}>
               Queue ({data.queue.length})
             </Text>
-            {data.queue.map((item) => (
-              <View key={item.id} style={{ gap: 1 }}>
-                <View style={{ flexDirection: "row", justifyContent: "space-between", gap: 6 }}>
-                  <Text
-                    numberOfLines={1}
-                    style={{ flex: 1, color: theme.colors.foreground, fontSize: SMALL_FONT_SIZE }}
-                  >
-                    {item.holder}
-                  </Text>
-                  <Text style={{ color: theme.colors.foregroundMuted, fontSize: SMALL_FONT_SIZE - 1 }}>
-                    {item.deviceSelector ?? "any"}
-                    {item.shared && item.memGb !== null ? ` · ${item.memGb} GB` : ""}
-                  </Text>
-                </View>
-                {item.purpose ? (
-                  <Text
-                    numberOfLines={1}
-                    style={{ color: theme.colors.foregroundMuted, fontSize: SMALL_FONT_SIZE - 1 }}
-                  >
-                    {item.purpose}
-                  </Text>
-                ) : null}
-              </View>
+            {data.queue.map((item, index) => (
+              <QueueRow key={item.id} theme={theme} item={item} first={index === 0} />
             ))}
           </View>
         ) : null}
