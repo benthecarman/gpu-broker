@@ -73,6 +73,8 @@ def main(argv=None) -> None:
                        help="share the GPU with other jobs; this one uses at most GB")
         s.add_argument("--eta", type=float, metavar="MIN", help="expected minutes of use")
         s.add_argument("--ttl", type=float, metavar="MIN", help="minutes the lease lives without renewal")
+        s.add_argument("--front", action="store_true",
+                       help="if it has to wait, go to the front of the queue")
         s.add_argument("--holder", default=default_holder(), help="who holds it (default: %(default)s)")
 
     s = sub.add_parser("request", help="lease a device, or join its queue")
@@ -95,6 +97,9 @@ def main(argv=None) -> None:
     s.add_argument("--json", action="store_true")
 
     s = sub.add_parser("release", help="release a lease or leave the queue")
+    s.add_argument("id")
+
+    s = sub.add_parser("bump", help="move a waiting request to the front of the queue")
     s.add_argument("id")
 
     s = sub.add_parser("show", help="show one lease or request")
@@ -166,6 +171,8 @@ def cmd_request(client, args):
         **attribution_from_env(),
     }
     lease = client.call("POST", "/api/leases", {k: v for k, v in body.items() if v is not None})
+    if args.front and lease["state"] == "waiting":
+        lease = _bump(client, lease["id"])
     if args.wait and lease["state"] == "waiting":
         if not args.json:
             print(describe_lease(lease), file=sys.stderr)
@@ -226,6 +233,14 @@ def cmd_release(client, args):
     print(describe_lease(client.call("POST", f"/api/leases/{args.id}/release", {})))
 
 
+def cmd_bump(client, args):
+    print(describe_lease(_bump(client, args.id)))
+
+
+def _bump(client, lid) -> dict:
+    return client.call("POST", f"/api/leases/{lid}/bump", {})
+
+
 def cmd_show(client, args):
     print(json.dumps(client.call("GET", f"/api/leases/{args.id}"), indent=1))
 
@@ -251,6 +266,8 @@ def cmd_run(client, args):
     try:
         lease = client.call("POST", "/api/leases", {k: v for k, v in body.items() if v is not None})
         lid = lease["id"]
+        if args.front and lease["state"] == "waiting":
+            lease = _bump(client, lid)
         if lease["state"] == "waiting":
             print(describe_lease(lease), file=sys.stderr)
             lease = wait_for_grant(client, lid, args.timeout)
@@ -307,6 +324,7 @@ COMMANDS = {
     "wait": cmd_wait,
     "renew": cmd_renew,
     "release": cmd_release,
+    "bump": cmd_bump,
     "show": cmd_show,
     "run": cmd_run,
 }

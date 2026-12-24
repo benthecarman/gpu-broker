@@ -251,6 +251,40 @@ def test_queue_position_counts_only_competing_waiters(store, clock):
     assert any_waiter["queue_position"] == 3
 
 
+def test_bump_moves_a_request_to_the_front(store, clock):
+    holder = store.request("a", "x", device="rtx5090")
+    waiters = []
+    for name in "bcd":
+        clock.t += 1
+        waiters.append(store.request(name, "x", device="rtx5090")["id"])
+    b, c, d = waiters
+    assert store.bump(c)["queue_position"] == 1
+    # The latest bump goes first; the rest keep their order.
+    assert store.bump(d)["queue_position"] == 1
+    assert [q["id"] for q in store.snapshot()["queue"]] == [d, c, b]
+    assert [store.get(i)["queue_position"] for i in (d, c, b)] == [1, 2, 3]
+    # The active lease is left alone, and a new request goes to the back.
+    assert store.get(holder["id"])["state"] == "active"
+    clock.t += 1
+    assert store.request("e", "x", device="rtx5090")["queue_position"] == 4
+    store.release(holder["id"])
+    assert store.get(d)["state"] == "active"
+    assert store.get(c)["state"] == store.get(b)["state"] == "waiting"
+
+
+def test_bump_only_applies_to_live_requests(store):
+    a = store.request("a", "x", device="rtx5090")
+    b = store.request("b", "x", device="rtx5090")
+    assert store.bump(a["id"])["state"] == "active"
+    store.release(b["id"])
+    with pytest.raises(BrokerError) as e:
+        store.bump(b["id"])
+    assert e.value.status == 409
+    with pytest.raises(BrokerError) as e:
+        store.bump("L-deadbeef")
+    assert e.value.status == 404
+
+
 # -- shared leases ---------------------------------------------------------
 
 
@@ -316,6 +350,19 @@ def test_sharing_is_opt_in_and_validated(shared_store):
         with pytest.raises(BrokerError) as e:
             s.request("c", "x", **{"device": "any", **kwargs})
         assert e.value.status == 400, kwargs
+
+
+def test_bumped_shared_lease_can_pass_an_exclusive_waiter(shared_store, clock):
+    s = shared_store
+    s.request("a", "x", device="rtx5090", shared=True, mem_gb=2)
+    clock.t += 1
+    big = s.request("b", "x", device="rtx5090")
+    clock.t += 1
+    late = s.request("c", "x", device="rtx5090", shared=True, mem_gb=2)
+    assert late["state"] == "waiting"
+    # Only the exclusive waiter ahead of it kept it off the device.
+    assert s.bump(late["id"])["state"] == "active"
+    assert s.get(big["id"])["state"] == "waiting"
 
 
 def test_exclusive_waiter_is_not_overtaken_by_later_shared_leases(shared_store, clock):

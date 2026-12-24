@@ -25,7 +25,7 @@ log = logging.getLogger(__name__)
 DASHBOARD = Path(__file__).with_name("dashboard.html")
 FAVICON = Path(__file__).with_name("favicon.ico").read_bytes()
 MAX_BODY = 64 * 1024
-_LEASE_PATH = re.compile(r"^/api/leases/(L-[0-9a-f]+)(?:/(renew|release))?$")
+_LEASE_PATH = re.compile(r"^/api/leases/(L-[0-9a-f]+)(?:/(renew|release|bump))?$")
 REQUEST_FIELDS = ("holder", "purpose", "device", "min_mem_gb", "eta_minutes", "ttl_minutes", "queue",
                   "shared", "mem_gb", *ATTRIBUTION)
 RENEW_FIELDS = ("eta_minutes", "ttl_minutes", "purpose", *ATTRIBUTION)
@@ -151,6 +151,9 @@ class App:
                 return self._after_active(
                     self.store.renew(lid, **_fields(body, RENEW_FIELDS)), force_stop=False
                 )
+            if method == "POST" and action == "bump":
+                self.sync()
+                return self._after_active(self.store.bump(lid), force_stop=False)
             if method == "POST" and action == "release":
                 lease = self.store.release(lid, reason=str(body.get("reason") or "released by holder")[:200])
                 self.idle.on_lease_ended(lease.get("device"))

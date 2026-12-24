@@ -63,7 +63,9 @@ everyone's behalf. Have each worker that needs a GPU request and release its \
 own lease through gpu-broker (or wrap commands with `gpu-broker run ... -- <cmd>`, \
 which queues, renews, pins CUDA_VISIBLE_DEVICES, and releases automatically). \
 The broker handles FIFO queueing across devices and packs small jobs with \
-shared leases.
+shared leases. The user can move a request to the front of the queue, so your \
+place may drop; don't move one yourself (`gpu-broker bump`, `--front`) unless \
+the user asks.
 
 A lease is exclusive by default. For a small job (tests, embeddings, a small \
 model) you may ask for a shared lease instead: pass shared=true and mem_gb, \

@@ -350,6 +350,23 @@ def test_cli_wait_gets_device_when_released(server):
     assert time.time() - start < 30
 
 
+def test_bump_over_http_and_cli(server):
+    c = Client(server)
+    first = c.call("POST", "/api/leases", {"holder": "a", "purpose": "x", "device": "small"})
+    b = c.call("POST", "/api/leases", {"holder": "b", "purpose": "x", "device": "small"})
+    d = c.call("POST", "/api/leases", {"holder": "d", "purpose": "x", "device": "small"})
+    assert c.call("POST", f"/api/leases/{d['id']}/bump", {})["queue_position"] == 1
+    assert [q["holder"] for q in c.call("GET", "/api/state")["queue"]] == ["d", "b"]
+    p = cli(server, "bump", b["id"])
+    assert p.returncode == 0 and "number 1 in line" in p.stdout, p.stderr
+    p = cli(server, "request", "-d", "small", "-p", "urgent", "--front", "--json")
+    urgent = json.loads(p.stdout)
+    assert urgent["queue_position"] == 1
+    c.call("POST", f"/api/leases/{first['id']}/release", {})
+    assert c.call("GET", f"/api/leases/{urgent['id']}")["state"] == "active"
+    assert [q["holder"] for q in c.call("GET", "/api/state")["queue"]] == ["b", "d"]
+
+
 def test_cli_wait_timeout_leaves_queue(server):
     c = Client(server)
     c.call("POST", "/api/leases", {"holder": "a", "purpose": "x", "device": "big"})

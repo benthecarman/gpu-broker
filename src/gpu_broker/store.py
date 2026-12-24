@@ -5,6 +5,9 @@ moves waiting -> active -> released/expired, or waiting -> cancelled/expired.
 Both waiting and active rows have to be renewed before ``expires_at``,
 so an agent that dies loses its place in the queue or its device.
 
+The queue is first come, first served, except that a waiting request can
+be bumped to the front.
+
 A lease is exclusive unless it is shared. A shared lease names how much
 memory it needs, and several fit on one device as long as their memory,
 plus whatever else is using the device, leaves some headroom.
@@ -12,6 +15,7 @@ plus whatever else is using the device, leaves some headroom.
 
 from __future__ import annotations
 
+import itertools
 import secrets
 import sqlite3
 import threading
@@ -47,7 +51,8 @@ CREATE TABLE IF NOT EXISTS leases (
     end_reason  TEXT,
     paseo_agent_id     TEXT,
     paseo_workspace_id TEXT,
-    cwd                TEXT
+    cwd                TEXT,
+    priority    INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS leases_state ON leases(state, created_at);
 """
@@ -58,7 +63,10 @@ ADDED_COLUMNS = {
     "paseo_agent_id": "TEXT",
     "paseo_workspace_id": "TEXT",
     "cwd": "TEXT",
+    "priority": "INTEGER NOT NULL DEFAULT 0",
 }
+# Bumped requests go first, the latest bump ahead of earlier ones.
+QUEUE_ORDER = "priority DESC, created_at, rowid"
 # Who asked for a lease, when the caller's transport can tell us: the Paseo
 # agent and workspace it runs in, and its working directory. Holders name
 # themselves in free text; these let a UI link a lease back to its agent.
@@ -247,6 +255,27 @@ class Store:
             self._tick(now)
             return self._view(self._row(lease_id), now)
 
+    def bump(self, lease_id: str) -> dict:
+        """Move a waiting request to the front of the queue.
+
+        It takes the next device that fits it; active leases keep theirs.
+        """
+        with self.lock:
+            now = self.clock()
+            self._tick(now)
+            row = self._row(lease_id)
+            if row["state"] not in LIVE_STATES:
+                raise BrokerError(
+                    409, f"request {lease_id} is {row['state']} ({row['end_reason']}); request a new one"
+                )
+            # One granted in the meantime already has what the bump was for.
+            if row["state"] == WAITING:
+                first = self._waiting()[0]
+                if first["id"] != row["id"]:
+                    self._update(lease_id, {"priority": first["priority"] + 1})
+                    self._tick(now)
+            return self._view(self._row(lease_id), now)
+
     def release(self, lease_id: str, reason: str = "released by holder") -> dict:
         with self.lock:
             now = self.clock()
@@ -302,16 +331,16 @@ class Store:
         with self.lock:
             now = self.clock()
             self._tick(now)
-            rows = self.db.execute(
-                "SELECT * FROM leases WHERE state IN (?, ?) ORDER BY created_at, rowid", LIVE_STATES
+            active = self.db.execute(
+                "SELECT * FROM leases WHERE state = ? ORDER BY created_at, rowid", (ACTIVE,)
             ).fetchall()
             ended = self.db.execute(
                 "SELECT * FROM leases WHERE state NOT IN (?, ?) ORDER BY ended_at DESC LIMIT ?",
                 (*LIVE_STATES, history),
             ).fetchall()
             return {
-                "active": [self._view(r, now) for r in rows if r["state"] == ACTIVE],
-                "queue": [self._view(r, now) for r in rows if r["state"] == WAITING],
+                "active": [self._view(r, now) for r in active],
+                "queue": [self._view(r, now) for r in self._waiting()],
                 "history": [self._view(r, now) for r in ended],
             }
 
@@ -324,9 +353,7 @@ class Store:
             " WHERE state IN (?, ?) AND expires_at <= ?",
             (*LIVE_STATES, now),
         )
-        waiting = self.db.execute(
-            "SELECT * FROM leases WHERE state = ? ORDER BY created_at, rowid", (WAITING,)
-        ).fetchall()
+        waiting = self._waiting()
         if waiting:
             self._grant(waiting, now)
         self.db.execute(
@@ -334,9 +361,15 @@ class Store:
             (*LIVE_STATES, now - HISTORY_DAYS * 86400),
         )
 
+    def _waiting(self) -> list[sqlite3.Row]:
+        """The waiting requests, first in line first."""
+        return self.db.execute(
+            f"SELECT * FROM leases WHERE state = ? ORDER BY {QUEUE_ORDER}", (WAITING,)
+        ).fetchall()
+
     def _grant(self, waiting: list[sqlite3.Row], now: float) -> None:
         loads = self._loads()
-        # Devices an earlier request is waiting on. A later request may not
+        # Devices a request ahead is waiting on. A later request may not
         # add a lease to one, or a stream of small shared leases could keep
         # a big request waiting forever. A device with no lease on it isn't
         # held back: what keeps the earlier request off it isn't a lease.
@@ -451,11 +484,7 @@ class Store:
         v["device_selector"] = v.pop("selector")
         v["shared"] = bool(v["shared"])
         if v["state"] == WAITING:
-            earlier = self.db.execute(
-                "SELECT selector, min_mem_gb, shared, mem_gb FROM leases WHERE state = ? AND (created_at < ? OR"
-                " (created_at = ? AND rowid < (SELECT rowid FROM leases WHERE id = ?)))",
-                (WAITING, row["created_at"], row["created_at"], row["id"]),
-            ).fetchall()
+            earlier = itertools.takewhile(lambda w: w["id"] != row["id"], self._waiting())
             # Only count waiters that compete for at least one of my devices.
             need = self._need(row["min_mem_gb"], row["shared"], row["mem_gb"])
             mine = [d for d in self.devices.values() if d.matches(row["selector"], need)]

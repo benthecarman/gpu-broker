@@ -588,6 +588,34 @@
     color: var(--text);
   }
 
+  .bump-btn {
+    appearance: none;
+    background: var(--surface-2);
+    color: var(--text-2);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 3px 8px;
+    font-family: var(--font-sans);
+    font-size: 0.75rem;
+    white-space: nowrap;
+    cursor: pointer;
+  }
+
+  .bump-btn:hover:not(:disabled) {
+    color: var(--text);
+    border-color: var(--border-strong);
+  }
+
+  .bump-btn:focus-visible {
+    outline: 2px solid var(--leased);
+    outline-offset: 2px;
+  }
+
+  .bump-btn:disabled {
+    opacity: 0.5;
+    cursor: default;
+  }
+
   .copy-id.copied {
     color: var(--free);
   }
@@ -1567,6 +1595,31 @@ function deviceCard(d, now) {
   return h("section", { class: "gpu " + d.status, "aria-label": d.name }, parts);
 }
 
+async function bump(btn, id) {
+  btn.disabled = true;
+  let failed = null;
+  try {
+    const res = await fetch(`api/leases/${id}/bump`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: "{}",
+    });
+    if (!res.ok) {
+      const body = await res.json().catch(() => ({}));
+      throw new Error(body.error || `HTTP ${res.status}`);
+    }
+  } catch (e) {
+    failed = e;
+  }
+  await refresh(false);
+  // After the refresh, which clears the error line when it succeeds.
+  if (failed) {
+    btn.disabled = false;
+    $("error").textContent = `Cannot move ${id} to the front: ${failed.message}`;
+    $("error").style.display = "block";
+  }
+}
+
 function renderQueue(queue, now) {
   $("queue-count").textContent = queue.length ? `${queue.length} waiting` : "Empty";
   if (!queue.length) {
@@ -1582,7 +1635,8 @@ function renderQueue(queue, now) {
       h("th", { class: "num" }, "Waiting"),
       h("th", { class: "num" }, "ETA asked"),
       h("th", { class: "num" }, "Expires"),
-      h("th", { class: "num" }, "Lease ID"))),
+      h("th", { class: "num" }, "Lease ID"),
+      queue.length > 1 && h("th", { "aria-label": "Actions" }))),
     h("tbody", {}, queue.map((q, i) => {
       const targetBits = [q.device_selector];
       if (q.min_mem_gb) targetBits.push(`>= ${fmtGb(q.min_mem_gb)} GB`);
@@ -1595,7 +1649,13 @@ function renderQueue(queue, now) {
         h("td", { class: "num" }, `${clock(q.created_at)} (${dur(now - q.created_at)})`),
         h("td", { class: "num mono" }, q.eta_minutes_requested ? dur(q.eta_minutes_requested * 60) : "-"),
         h("td", { class: "num mono" }, "in " + dur(q.expires_at - now)),
-        h("td", { class: "num" }, copyButton(q.id)));
+        h("td", { class: "num" }, copyButton(q.id)),
+        queue.length > 1 && h("td", { class: "num" }, i > 0 && h("button", {
+          type: "button",
+          class: "bump-btn",
+          title: `Move ${q.holder}'s request to the front of the queue`,
+          onclick: (e) => bump(e.currentTarget, q.id),
+        }, "Move to front")));
     })));
   $("queue").replaceChildren(table);
 }
