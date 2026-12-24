@@ -590,20 +590,25 @@
 
   .bump-btn {
     appearance: none;
-    background: var(--surface-2);
-    color: var(--text-2);
-    border: 1px solid var(--border);
+    display: inline-flex;
+    background: transparent;
+    color: var(--muted);
+    border: 0;
     border-radius: 6px;
-    padding: 3px 8px;
-    font-family: var(--font-sans);
-    font-size: 0.75rem;
-    white-space: nowrap;
+    padding: 5px;
+    margin: -5px 0;
+    vertical-align: middle;
     cursor: pointer;
+  }
+
+  .bump-btn svg {
+    width: 15px;
+    height: 15px;
   }
 
   .bump-btn:hover:not(:disabled) {
     color: var(--text);
-    border-color: var(--border-strong);
+    background: var(--surface-2);
   }
 
   .bump-btn:focus-visible {
@@ -1595,6 +1600,15 @@ function deviceCard(d, now) {
   return h("section", { class: "gpu " + d.status, "aria-label": d.name }, parts);
 }
 
+// Lucide's arrow-up-to-line, as in the Paseo plugin.
+function moveToFrontIcon() {
+  const t = document.createElement("template");
+  t.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" ' +
+    'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+    '<path d="M5 3h14"/><path d="m18 13-6-6-6 6"/><path d="M12 7v14"/></svg>';
+  return t.content.firstChild;
+}
+
 async function bump(btn, id) {
   btn.disabled = true;
   let failed = null;
@@ -1653,9 +1667,10 @@ function renderQueue(queue, now) {
         queue.length > 1 && h("td", { class: "num" }, i > 0 && h("button", {
           type: "button",
           class: "bump-btn",
-          title: `Move ${q.holder}'s request to the front of the queue`,
+          title: "Move to front",
+          "aria-label": `Move ${q.holder}'s request to the front of the queue`,
           onclick: (e) => bump(e.currentTarget, q.id),
-        }, "Move to front")));
+        }, moveToFrontIcon())));
     })));
   $("queue").replaceChildren(table);
 }
