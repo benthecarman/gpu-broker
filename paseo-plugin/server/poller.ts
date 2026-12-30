@@ -21,6 +21,8 @@ const HISTORY_LENGTH = 60;
 const REQUEST_TIMEOUT_MS = 4000;
 // Moving a request can grant it, and the broker may stop an idle service before it answers.
 const BUMP_TIMEOUT_MS = 30_000;
+// Matches gpu-broker's default shared_headroom_gb.
+const DEFAULT_HEADROOM_GB = 2;
 
 export interface ParsedBrokerConfig {
   clientUrl: string | null;
@@ -316,6 +318,7 @@ function normalizeLease(raw: RawLease): GpuLease {
     overdue: asBool(raw.overdue),
     createdAt: asNullableNumber(raw.created_at),
     grantedAt: asNullableNumber(raw.granted_at),
+    matchingDevices: [],
     paseoAgentId: asNullableString(raw.paseo_agent_id) || null,
     paseoWorkspaceId: asNullableString(raw.paseo_workspace_id) || null,
     cwd: asNullableString(raw.cwd) || null,
@@ -352,6 +355,35 @@ function normalizeIdleService(raw: unknown): GpuIdleService | null {
 function computeMemPct(usedMb: number | null, totalMb: number | null): number {
   if (usedMb === null || totalMb === null || totalMb <= 0) return 0;
   return Math.min(Math.max((usedMb / totalMb) * 100, 0), 100);
+}
+
+/** Device IDs that satisfy a queued request's selector and memory requirement. */
+export function matchingQueueDevices(
+  lease: Pick<GpuLease, "deviceSelector" | "minMemGb" | "shared" | "memGb">,
+  devices: readonly Pick<GpuDevice, "id" | "host" | "memoryGb" | "tags">[],
+): string[] {
+  const selector = (lease.deviceSelector ?? "any").trim() || "any";
+  const tokens = selector
+    .split(",")
+    .map((t) => t.trim())
+    .filter(Boolean);
+  const anyToken = tokens.length === 0 || tokens.includes("any");
+  const bySelector = devices.filter(
+    (d) => anyToken || tokens.some((t) => t === d.id || t === d.host || d.tags.includes(t)),
+  );
+  if (bySelector.length === 0) return [];
+
+  const minMem = lease.minMemGb ?? 0;
+  const needWithHeadroom = lease.shared
+    ? Math.max(minMem, (lease.memGb ?? 0) + DEFAULT_HEADROOM_GB)
+    : minMem;
+  const withHeadroom = bySelector.filter((d) => d.memoryGb + 1e-9 >= needWithHeadroom);
+  if (withHeadroom.length > 0 || !lease.shared) {
+    return withHeadroom.map((d) => d.id);
+  }
+  // Fall back without default headroom if the broker was configured with a smaller headroom.
+  const minShared = Math.max(minMem, lease.memGb ?? 0);
+  return bySelector.filter((d) => d.memoryGb + 1e-9 >= minShared).map((d) => d.id);
 }
 
 export function normalizeBrokerState(
@@ -421,7 +453,13 @@ export function normalizeBrokerState(
     };
   });
 
-  const queue = rawQueue.map(normalizeLease);
+  const queue = rawQueue.map((rawLease) => {
+    const normalized = normalizeLease(rawLease);
+    return {
+      ...normalized,
+      matchingDevices: matchingQueueDevices(normalized, devices),
+    };
+  });
   return { now, server, devices, queue };
 }
 
@@ -463,6 +501,7 @@ export function startBrokerPoller(
       deviceScope: settings.deviceScope,
       pollIntervalMs: settings.pollIntervalSec * 1000,
       devices: [],
+      totalDevices: 0,
       queue: [],
     };
   }
@@ -525,6 +564,7 @@ export function startBrokerPoller(
             deviceScope: settings.deviceScope,
             pollIntervalMs: settings.pollIntervalSec * 1000,
             devices: applyScope(normalized.devices),
+            totalDevices: normalized.devices.length,
             queue: normalized.queue,
           };
           return;

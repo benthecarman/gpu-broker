@@ -32,6 +32,7 @@ import {
   formatDuration,
   formatMemMb,
   formatPercent,
+  formatQueueTarget,
   loadColor,
   percentSeverity,
   severityColor,
@@ -958,7 +959,17 @@ function DeviceCard({
 }
 
 /** One waiting request, with a button to move it to the front unless it is there already. */
-function QueueRow({ theme, item, first }: { theme: PluginTheme; item: GpuLease; first: boolean }) {
+function QueueRow({
+  theme,
+  item,
+  totalDevices,
+  first,
+}: {
+  theme: PluginTheme;
+  item: GpuLease;
+  totalDevices: number;
+  first: boolean;
+}) {
   const bump = useRpc(gpuBumpRpc);
   const queryClient = useQueryClient();
   const toast = useToast();
@@ -979,19 +990,40 @@ function QueueRow({ theme, item, first }: { theme: PluginTheme; item: GpuLease; 
     }
   };
 
+  const target = formatQueueTarget(item, totalDevices);
+
   return (
     <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
       <View style={{ flex: 1, minWidth: 0, gap: 1 }}>
-        <View style={{ flexDirection: "row", justifyContent: "space-between", gap: 6 }}>
+        <View
+          style={{
+            flexDirection: "row",
+            flexWrap: "wrap",
+            alignItems: "baseline",
+            justifyContent: "space-between",
+            columnGap: 6,
+            rowGap: 1,
+          }}
+        >
           <Text
             numberOfLines={1}
-            style={{ flex: 1, color: theme.colors.foreground, fontSize: SMALL_FONT_SIZE }}
+            style={{
+              maxWidth: "100%",
+              color: theme.colors.foreground,
+              fontSize: SMALL_FONT_SIZE,
+            }}
           >
             {item.holder}
           </Text>
-          <Text style={{ color: theme.colors.foregroundMuted, fontSize: SMALL_FONT_SIZE - 1 }}>
-            {item.deviceSelector ?? "any"}
-            {item.shared && item.memGb !== null ? ` · ${item.memGb} GB` : ""}
+          <Text
+            numberOfLines={1}
+            style={{
+              flexShrink: 1,
+              color: theme.colors.foregroundMuted,
+              fontSize: SMALL_FONT_SIZE - 1,
+            }}
+          >
+            {target}
           </Text>
         </View>
         {item.purpose ? (
@@ -1044,116 +1076,140 @@ function fleetSubtitle(data: GpuBrokerState): string {
 
 function GpuPopover({ theme, layout, close }: PluginPopoverProps) {
   const { data } = useGpuBrokerState();
-  // The host bounds the popover to the room it has (at most 440 px tall) without scrolling it, so
-  // the root shrinks to fit and the device list scrolls inside it.
+  const padding = layout.compact ? 16 : 12;
+  // Paseo hands popovers a raw bounded canvas (at most 440 px tall on desktop, 80% in compact
+  // sheets). Both the root and the ScrollView need `flex: 1` (not `flexGrow: 0`) so compact
+  // sheets treat the scroller as flexible and never clip overflowing cards at the bottom, and
+  // keeping ScrollView mounted while loading avoids compact-sheet lazy-reveal sizing issues.
   const rootStyle: ViewStyle = {
-    flexShrink: 1,
+    flex: 1,
     minHeight: 0,
-    gap: 10,
-    padding: layout.compact ? 16 : 12,
     minWidth: layout.compact ? undefined : 300,
     maxWidth: layout.compact ? undefined : 360,
     backgroundColor: theme.colors.surface1,
   };
 
-  if (!data) {
-    return (
-      <View style={rootStyle}>
-        <Text style={{ color: theme.colors.foregroundMuted, fontSize: FONT_SIZE }}>Loading...</Text>
-      </View>
-    );
-  }
-
   return (
     <View style={rootStyle}>
-      <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-        <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
-          <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-            <Icon icon={GPU_ICON} size={ICON_SIZE} color={theme.colors.foregroundMuted} />
-            <Text style={{ color: theme.colors.foreground, fontSize: FONT_SIZE + 1, fontWeight: "600" }}>
-              GPU Broker
-            </Text>
-          </View>
-          <Text style={{ color: theme.colors.foregroundMuted, fontSize: SMALL_FONT_SIZE }}>
-            {fleetSubtitle(data)}
-          </Text>
-        </View>
-        {data.dashboardUrl ? (
-          <Pressable
-            accessibilityRole="link"
-            accessibilityLabel="Open GPU Broker dashboard"
-            onPress={() => {
-              void openExternalUrl(data.dashboardUrl);
-            }}
-            style={({ hovered }: PressableStateCallbackType & { hovered?: boolean }) => ({
-              flexDirection: "row",
-              alignItems: "center",
-              gap: 4,
-              paddingHorizontal: 8,
-              paddingVertical: 5,
-              borderRadius: 6,
-              borderWidth: 1,
-              borderColor: theme.colors.border,
-              backgroundColor: hovered ? theme.colors.surface2 : theme.colors.surface0,
-            })}
-          >
-            <Text style={{ color: theme.colors.foreground, fontSize: SMALL_FONT_SIZE }}>
-              Dashboard
-            </Text>
-            <Icon name="ExternalLink" size={11} color={theme.colors.foregroundMuted} />
-          </Pressable>
-        ) : null}
-      </View>
-
-      {data.error ? (
+      {data ? (
         <View
           style={{
-            padding: 8,
-            borderRadius: 6,
-            borderWidth: 1,
-            borderColor: theme.colors.statusDanger,
-            backgroundColor: theme.colors.surface0,
+            flexShrink: 0,
+            flexDirection: "row",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: 8,
+            paddingHorizontal: padding,
+            paddingTop: padding,
+            paddingBottom: 10,
           }}
         >
-          <Text style={{ color: theme.colors.statusDanger, fontSize: SMALL_FONT_SIZE }}>
-            {data.error}
-          </Text>
+          <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+              <Icon icon={GPU_ICON} size={ICON_SIZE} color={theme.colors.foregroundMuted} />
+              <Text style={{ color: theme.colors.foreground, fontSize: FONT_SIZE + 1, fontWeight: "600" }}>
+                GPU Broker
+              </Text>
+            </View>
+            <Text style={{ color: theme.colors.foregroundMuted, fontSize: SMALL_FONT_SIZE }}>
+              {fleetSubtitle(data)}
+            </Text>
+          </View>
+          {data.dashboardUrl ? (
+            <Pressable
+              accessibilityRole="link"
+              accessibilityLabel="Open GPU Broker dashboard"
+              onPress={() => {
+                void openExternalUrl(data.dashboardUrl);
+              }}
+              style={({ hovered }: PressableStateCallbackType & { hovered?: boolean }) => ({
+                flexDirection: "row",
+                alignItems: "center",
+                gap: 4,
+                paddingHorizontal: 8,
+                paddingVertical: 5,
+                borderRadius: 6,
+                borderWidth: 1,
+                borderColor: theme.colors.border,
+                backgroundColor: hovered ? theme.colors.surface2 : theme.colors.surface0,
+              })}
+            >
+              <Text style={{ color: theme.colors.foreground, fontSize: SMALL_FONT_SIZE }}>
+                Dashboard
+              </Text>
+              <Icon name="ExternalLink" size={11} color={theme.colors.foregroundMuted} />
+            </Pressable>
+          ) : null}
         </View>
       ) : null}
 
       <ScrollView
-        style={{ flexGrow: 0, flexShrink: 1, minHeight: 0 }}
-        contentContainerStyle={{ gap: 8 }}
+        style={{ flex: 1, minHeight: 0 }}
+        contentContainerStyle={{
+          gap: 8,
+          paddingHorizontal: padding,
+          paddingTop: data ? 0 : padding,
+          paddingBottom: padding,
+        }}
+        alwaysBounceVertical={false}
       >
-        {data.devices.map((device) => (
-          <DeviceCard
-            key={device.id}
-            theme={theme}
-            device={device}
-            localHost={data.server ?? data.hostname}
-            onNavigate={close}
-          />
-        ))}
+        {!data ? (
+          <Text style={{ color: theme.colors.foregroundMuted, fontSize: FONT_SIZE }}>Loading...</Text>
+        ) : (
+          <>
+            {data.error ? (
+              <View
+                style={{
+                  padding: 8,
+                  borderRadius: 6,
+                  borderWidth: 1,
+                  borderColor: theme.colors.statusDanger,
+                  backgroundColor: theme.colors.surface0,
+                }}
+              >
+                <Text style={{ color: theme.colors.statusDanger, fontSize: SMALL_FONT_SIZE }}>
+                  {data.error}
+                </Text>
+              </View>
+            ) : null}
 
-        {data.queue.length > 0 ? (
-          <View
-            style={{
-              gap: 6,
-              padding: 10,
-              borderRadius: 8,
-              borderWidth: 1,
-              borderColor: theme.colors.border,
-              backgroundColor: theme.colors.surface0,
-            }}
-          >
-            <Text style={{ color: theme.colors.statusWarning, fontSize: SMALL_FONT_SIZE, fontWeight: "600" }}>
-              Queue ({data.queue.length})
-            </Text>
-            {data.queue.map((item, index) => (
-              <QueueRow key={item.id} theme={theme} item={item} first={index === 0} />
+            {data.devices.map((device) => (
+              <DeviceCard
+                key={device.id}
+                theme={theme}
+                device={device}
+                localHost={data.server ?? data.hostname}
+                onNavigate={close}
+              />
             ))}
-          </View>
-        ) : null}
+
+            {data.queue.length > 0 ? (
+              <View
+                style={{
+                  gap: 6,
+                  padding: 10,
+                  borderRadius: 8,
+                  borderWidth: 1,
+                  borderColor: theme.colors.border,
+                  backgroundColor: theme.colors.surface0,
+                }}
+              >
+                <Text style={{ color: theme.colors.statusWarning, fontSize: SMALL_FONT_SIZE, fontWeight: "600" }}>
+                  Queue ({data.queue.length})
+                </Text>
+                {data.queue.map((item, index) => (
+                  <QueueRow
+                    key={item.id}
+                    theme={theme}
+                    item={item}
+                    totalDevices={data.totalDevices || data.devices.length}
+                    first={index === 0}
+                  />
+                ))}
+              </View>
+            ) : null}
+          </>
+        )}
       </ScrollView>
     </View>
   );

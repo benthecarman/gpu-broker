@@ -9,6 +9,7 @@ import {
   formatDuration,
   formatMemMb,
   formatPercent,
+  formatQueueTarget,
   shortDeviceLabel,
   tempSeverity,
 } from "../client/format";
@@ -26,6 +27,7 @@ import contribute from "../index.server";
 import { encodeHeaderValue, withAttributedBroker } from "../server/agent-mcp";
 import {
   LOCAL_DEFAULT_URL,
+  matchingQueueDevices,
   normalizeBrokerState,
   parseBrokerConfigToml,
   resolveBrokerUrls,
@@ -99,6 +101,7 @@ function lease(overrides: Partial<GpuLease> = {}): GpuLease {
     overdue: false,
     createdAt: null,
     grantedAt: null,
+    matchingDevices: [],
     paseoAgentId: null,
     paseoWorkspaceId: null,
     cwd: null,
@@ -378,6 +381,51 @@ describe("formatting", () => {
       "critical",
     ]);
   });
+
+  it("formats queue targets by matching GPU instead of raw host or tag selectors", () => {
+    const fleet = [
+      { id: "rtxpro6000", host: "ben-ai-server", memoryGb: 96, tags: ["ben-ai-server", "local"] },
+      { id: "rtx5090", host: "ben-ai-server", memoryGb: 32, tags: ["ben-ai-server", "local"] },
+      { id: "spark-alpha", host: "spark-alpha", memoryGb: 120, tags: ["spark", "spark-alpha"] },
+      { id: "spark-bravo", host: "spark-bravo", memoryGb: 120, tags: ["spark", "spark-bravo"] },
+    ];
+    const targetFor = (overrides: Partial<GpuLease>) => {
+      const q = lease(overrides);
+      return formatQueueTarget(
+        { ...q, matchingDevices: matchingQueueDevices(q, fleet) },
+        fleet.length,
+      );
+    };
+
+    expect(targetFor({ deviceSelector: "ben-ai-server", minMemGb: 0 })).toBe(
+      "rtxpro6000 / rtx5090",
+    );
+    expect(targetFor({ deviceSelector: "ben-ai-server", minMemGb: 48 })).toBe("rtxpro6000");
+    expect(
+      targetFor({ deviceSelector: "ben-ai-server", shared: true, memGb: 31 }),
+    ).toBe("rtxpro6000 · 31 GB");
+    expect(targetFor({ deviceSelector: "rtx5090" })).toBe("rtx5090");
+    expect(targetFor({ deviceSelector: "spark" })).toBe("spark-alpha / spark-bravo");
+    expect(targetFor({ deviceSelector: "any", minMemGb: 0 })).toBe("any GPU");
+    expect(targetFor({ deviceSelector: "any", minMemGb: 80 })).toBe(
+      "rtxpro6000 / spark-alpha / spark-bravo",
+    );
+    expect(targetFor({ deviceSelector: "any", shared: true, memGb: 16 })).toBe("any GPU · 16 GB");
+    // Single-GPU fleet names that GPU directly even for "any".
+    expect(
+      formatQueueTarget(
+        {
+          deviceSelector: "any",
+          matchingDevices: matchingQueueDevices(lease({ deviceSelector: "any" }), [fleet[0]]),
+          shared: false,
+          memGb: null,
+        },
+        1,
+      ),
+    ).toBe("rtxpro6000");
+    // Falls back to the raw selector when no known devices match.
+    expect(targetFor({ deviceSelector: "h100" })).toBe("h100");
+  });
 });
 
 describe("config and URL resolution", () => {
@@ -618,10 +666,26 @@ describe("state normalization and poller", () => {
 
   it("uses daemon public_url for dashboard link and supports local device filtering", async () => {
     const fetchMock = vi.fn(async () => {
-      return new Response(JSON.stringify(samplePayload), {
-        status: 200,
-        headers: { "Content-Type": "application/json" },
-      });
+      return new Response(
+        JSON.stringify({
+          ...samplePayload,
+          queue: [
+            {
+              id: "L-1111aaaa",
+              holder: "spark-job",
+              purpose: "eval",
+              state: "waiting",
+              device_selector: "spark",
+              min_mem_gb: 0,
+              shared: false,
+            },
+          ],
+        }),
+        {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        },
+      );
     }) as unknown as typeof fetch;
 
     const poller = startBrokerPoller(
@@ -635,6 +699,9 @@ describe("state normalization and poller", () => {
       expect(parsed.brokerUrl).toBe(LOCAL_DEFAULT_URL);
       expect(parsed.dashboardUrl).toBe("https://gpu-broker.example.ts.net");
       expect(parsed.devices.map((d) => d.id)).toEqual(["rtxpro6000"]);
+      expect(parsed.totalDevices).toBe(2);
+      // Queue targets resolve against the full fleet even when local-only scope hides remote GPUs.
+      expect(parsed.queue[0].matchingDevices).toEqual(["spark-alpha"]);
     } finally {
       poller.stop();
     }

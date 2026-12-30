@@ -4,6 +4,7 @@ import {
   DEFAULT_TEMP_WARN_C,
   type DeviceStatus,
   type GpuDevice,
+  type GpuLease,
 } from "../shared/schema";
 
 export type Severity = "normal" | "warning" | "critical";
@@ -182,6 +183,28 @@ export function formatDuration(seconds: number): string {
   if (days > 0) return hours > 0 ? `${days}d ${hours}h` : `${days}d`;
   if (hours > 0) return minutes > 0 ? `${hours}h ${minutes}m` : `${hours}h`;
   return `${minutes}m`;
+}
+
+/**
+ * Formats which GPU(s) a queued request can land on instead of showing raw host or tag selectors
+ * like `ben-ai-server`.
+ */
+export function formatQueueTarget(
+  item: Pick<GpuLease, "deviceSelector" | "matchingDevices" | "shared" | "memGb">,
+  totalDevices: number,
+): string {
+  const matched = item.matchingDevices;
+  let target: string;
+  if (matched.length > 0) {
+    target =
+      totalDevices > 1 && matched.length >= totalDevices ? "any GPU" : matched.join(" / ");
+  } else {
+    target = item.deviceSelector?.trim() || "any";
+  }
+  if (item.shared && item.memGb !== null) {
+    return `${target} · ${item.memGb} GB`;
+  }
+  return target;
 }
 
 /** Formats an epoch timestamp in seconds using 12-hour AM/PM time. */

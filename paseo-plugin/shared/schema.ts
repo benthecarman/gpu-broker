@@ -81,6 +81,8 @@ export const gpuLeaseSchema = z.object({
   overdue: z.boolean(),
   createdAt: z.number().nullable(),
   grantedAt: z.number().nullable(),
+  /** Broker device IDs that can satisfy a queued request (resolved before local scope filtering). */
+  matchingDevices: z.array(z.string()).default([]),
   /** Set when a Paseo agent took the lease through the plugin's MCP server (or Paseo's env). */
   paseoAgentId: z.string().nullable(),
   paseoWorkspaceId: z.string().nullable(),
@@ -139,6 +141,8 @@ export const gpuBrokerStateRpc = defineRpc({
     deviceScope: deviceScopeSchema,
     pollIntervalMs: z.number(),
     devices: z.array(gpuDeviceSchema),
+    /** Total devices tracked by the broker before `deviceScope` filtering. */
+    totalDevices: z.number().default(0),
     queue: z.array(gpuLeaseSchema),
   }),
 });
