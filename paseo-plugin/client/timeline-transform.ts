@@ -73,17 +73,37 @@ const TOOL_TITLES: Record<GpuBrokerToolName, string> = {
 
 const TOOL_NAME_RE =
   /^(?:mcp__gpu-broker__|mcp_gpu-broker_|gpu-broker[.:/])(list_gpus|request_gpu|renew_gpu_lease|release_gpu)$/;
+const CALL_MCP_TOOL_CMD_RE = /^MCP Tool\s+(\S+)$/;
+
+function parseToolName(raw: string): GpuBrokerToolName | null {
+  const direct = gpuBrokerToolNameSchema.safeParse(raw);
+  if (direct.success) return direct.data;
+  const match = TOOL_NAME_RE.exec(raw);
+  return match ? (match[1] as GpuBrokerToolName) : null;
+}
 
 export function identifyGpuBrokerTool(
-  item: Pick<ToolCallItem, "name" | "mcp">,
+  item: Pick<ToolCallItem, "name" | "mcp"> & { detail?: ToolCallItem["detail"] },
 ): GpuBrokerToolName | null {
   if (item.mcp?.server === "gpu-broker") {
     const parsed = gpuBrokerToolNameSchema.safeParse(item.mcp.tool);
     if (parsed.success) return parsed.data;
   }
-  const match = TOOL_NAME_RE.exec(item.name.trim());
+  const trimmedName = item.name.trim();
+  const match = TOOL_NAME_RE.exec(trimmedName);
   if (match) {
     return match[1] as GpuBrokerToolName;
+  }
+  if (trimmedName === "call_mcp_tool") {
+    if (item.detail?.type === "shell") {
+      const cmdMatch = CALL_MCP_TOOL_CMD_RE.exec(item.detail.command.trim());
+      if (cmdMatch) return parseToolName(cmdMatch[1]);
+    } else if (item.detail?.type === "unknown" && isRecord(item.detail.input)) {
+      const serverName = asString(item.detail.input.ServerName);
+      if (serverName && serverName !== "gpu-broker") return null;
+      const toolName = asString(item.detail.input.ToolName);
+      if (toolName) return parseToolName(toolName);
+    }
   }
   return null;
 }
@@ -163,7 +183,7 @@ function extractErrorText(item: ToolCallItem): string | null {
   if (item.status !== "failed") return null;
   const fromError = extractOutputText(item.error);
   if (fromError) return fromError;
-  if (item.detail.type === "unknown") {
+  if (item.detail.type === "unknown" || item.detail.type === "shell") {
     const fromOut = extractOutputText(item.detail.output);
     if (fromOut) return fromOut;
   }
@@ -471,10 +491,16 @@ export const transformGpuBrokerToolCall: ToolCallTransformer = ({ item }) => {
   const tool = identifyGpuBrokerTool(item);
   if (!tool) return;
 
-  const input =
+  const rawInput =
     item.detail.type === "unknown" && isRecord(item.detail.input) ? item.detail.input : null;
+  const input =
+    item.name.trim() === "call_mcp_tool" && rawInput && isRecord(rawInput.Arguments)
+      ? rawInput.Arguments
+      : rawInput;
   const outputText =
-    item.detail.type === "unknown" ? extractOutputText(item.detail.output) : null;
+    item.detail.type === "unknown" || item.detail.type === "shell"
+      ? extractOutputText(item.detail.output)
+      : null;
   const outputJson = outputText ? parseTrailingJson(outputText) : null;
   const error = extractErrorText(item);
 

@@ -186,4 +186,98 @@ describe("timeline transformer", () => {
     expect(failedData.tone).toBe("danger");
     expect(failedData.summary).toBe("no device matches device='h100'");
   });
+
+  it("transforms Antigravity call_mcp_tool shell and unknown wrappers for gpu-broker tools", () => {
+    expect(
+      identifyGpuBrokerTool(
+        toolCall({
+          name: "call_mcp_tool",
+          detail: { type: "shell", command: "MCP Tool list_gpus", output: "" },
+        }),
+      ),
+    ).toBe("list_gpus");
+    expect(
+      identifyGpuBrokerTool(
+        toolCall({
+          name: "call_mcp_tool",
+          detail: { type: "shell", command: "MCP Tool progress_show", output: "" },
+        }),
+      ),
+    ).toBeNull();
+    expect(
+      identifyGpuBrokerTool(
+        toolCall({
+          name: "call_mcp_tool",
+          detail: {
+            type: "unknown",
+            input: { ServerName: "other", ToolName: "list_gpus", Arguments: {} },
+            output: null,
+          },
+        }),
+      ),
+    ).toBeNull();
+
+    const activeOut = `Lease L-92c1dbe7 is ACTIVE on rtx5090\n\n${JSON.stringify({
+      id: "L-92c1dbe7",
+      holder: "worker-1",
+      purpose: "train",
+      state: "active",
+      device: "rtx5090",
+      host: "ben-ai-server",
+      gpu_uuid: "GPU-92c1",
+      shared: false,
+      mem_gb: null,
+      ttl_minutes: 60,
+      eta: null,
+    })}`;
+    const done = transformGpuBrokerToolCall({
+      item: toolCall({
+        name: "call_mcp_tool",
+        detail: { type: "shell", command: "MCP Tool request_gpu", output: activeOut },
+      }),
+      phase: "complete",
+    });
+    const doneData = gpuBrokerToolCallSchema.parse(done?.items[0].data);
+    expect(doneData.tool).toBe("request_gpu");
+    expect(doneData.title).toBe("Request GPU");
+    expect(doneData.tone).toBe("accent");
+    expect(doneData.summary).toBe("Active on rtx5090 · L-92c1dbe7");
+
+    const failed = transformGpuBrokerToolCall({
+      item: toolCall({
+        name: "call_mcp_tool",
+        status: "failed",
+        error: null,
+        detail: {
+          type: "shell",
+          command: "MCP Tool renew_gpu_lease",
+          output: "tool renew_gpu_lease is not enabled for server gpu-broker",
+        },
+      }),
+      phase: "complete",
+    });
+    const failedData = gpuBrokerToolCallSchema.parse(failed?.items[0].data);
+    expect(failedData.tool).toBe("renew_gpu_lease");
+    expect(failedData.tone).toBe("danger");
+    expect(failedData.summary).toBe("tool renew_gpu_lease is not enabled for server gpu-broker");
+
+    const unknownRunning = transformGpuBrokerToolCall({
+      item: toolCall({
+        name: "call_mcp_tool",
+        status: "running",
+        detail: {
+          type: "unknown",
+          input: {
+            ServerName: "gpu-broker",
+            ToolName: "request_gpu",
+            Arguments: { device: "rtx5090", shared: true, mem_gb: 12 },
+          },
+          output: null,
+        },
+      }),
+      phase: "streaming",
+    });
+    const runningData = gpuBrokerToolCallSchema.parse(unknownRunning?.items[0].data);
+    expect(runningData.summary).toBe("Requesting rtx5090 · 12 GB shared...");
+  });
 });
